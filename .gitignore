@@ -1,0 +1,45 @@
+node_modules
+
+# Output
+.output
+.vercel
+.netlify
+.wrangler
+.cloudflare
+/.svelte-kit
+/build
+/dist
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env
+.env
+.env.*
+!.env.example
+!.env.test
+
+# Vite
+vite.config.js.timestamp-*
+vite.config.ts.timestamp-*
+# Playwright & Vitest
+test-results
+playwright-report
+.vitest
+
+# Packages
+*.tgz
+
+# Local agent & planning notes
+.agents
+.codex
+.gemini
+.impeccable
+unslop
+skills-lock.json
+GEMINI.md
+PRODUCT.md
+DESIGN.md
+RESUMEN_LIBRERIA.md
+SVEXFORM.md

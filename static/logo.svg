@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="svx-bg" x1="64" y1="24" x2="448" y2="496" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#11192E" />
+      <stop offset="52%" stop-color="#070B14" />
+      <stop offset="100%" stop-color="#030509" />
+    </linearGradient>
+    <radialGradient id="svx-aura-blue" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(152 128) rotate(45) scale(290)">
+      <stop offset="0%" stop-color="#006FEE" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#006FEE" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="svx-aura-green" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(388 380) rotate(-135) scale(250)">
+      <stop offset="0%" stop-color="#17C964" stop-opacity="0.24" />
+      <stop offset="100%" stop-color="#17C964" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="svx-rim" x1="256" y1="12" x2="256" y2="500" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.26" />
+      <stop offset="45%" stop-color="#38BDF8" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#17C964" stop-opacity="0.18" />
+    </linearGradient>
+    <linearGradient id="svx-shield" x1="112" y1="88" x2="404" y2="432" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="50%" stop-color="#006FEE" />
+      <stop offset="100%" stop-color="#17C964" />
+    </linearGradient>
+    <linearGradient id="svx-left-wing" x1="142" y1="194" x2="262" y2="352" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA" />
+      <stop offset="100%" stop-color="#006FEE" />
+    </linearGradient>
+    <linearGradient id="svx-right-wing" x1="230" y1="350" x2="386" y2="146" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06B6D4" />
+      <stop offset="55%" stop-color="#10B981" />
+      <stop offset="100%" stop-color="#4ADE80" />
+    </linearGradient>
+  </defs>
+
+  <!-- Squircle App Icon Chassis -->
+  <rect x="12" y="12" width="488" height="488" rx="116" fill="url(#svx-bg)" />
+  <rect x="12" y="12" width="488" height="488" rx="116" fill="url(#svx-aura-blue)" />
+  <rect x="12" y="12" width="488" height="488" rx="116" fill="url(#svx-aura-green)" />
+  <rect x="16" y="16" width="480" height="480" rx="112" stroke="url(#svx-rim)" stroke-width="6" />
+
+  <!-- Outer Precision Split-Gate Shield Crest -->
+  <path
+    d="M256 84L116 138V248C116 339.2 175.8 408.8 256 436C336.2 408.8 396 339.2 396 248V214"
+    stroke="url(#svx-shield)"
+    stroke-width="26"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Subtle Inner Shield Facet -->
+  <path
+    d="M256 122L152 162V244C152 314.5 196.4 369.5 256 392.4C315.6 369.5 360 314.5 360 244V234"
+    stroke="#FFFFFF"
+    stroke-opacity="0.1"
+    stroke-width="6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Dual-Gate V-Checkmark Monogram (Client Facet -> Verified Server Facet) -->
+  <path
+    d="M180 238L244 318L274 280L212 202C204.5 192.5 190.4 191.4 181.4 199.6C172.8 207.4 172.2 228.2 180 238Z"
+    fill="url(#svx-left-wing)"
+  />
+  <path
+    d="M244 326C236.5 326 229.4 322.5 224.8 316.5L176 254"
+    stroke="#0B1324"
+    stroke-width="10"
+    stroke-linecap="round"
+    stroke-opacity="0.35"
+  />
+  <path
+    d="M244 320L388 142"
+    stroke="url(#svx-right-wing)"
+    stroke-width="40"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Optical Node Point at Verification Vertex -->
+  <circle cx="244" cy="316" r="14" fill="#E0F2FE" />
+</svg>

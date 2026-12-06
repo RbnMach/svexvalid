@@ -1,0 +1,21 @@
+# Package Managers
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
+bun.lock
+bun.lockb
+
+# Miscellaneous
+/static/
+/dist/
+/build/
+/.svelte-kit/
+/playwright-report/
+/test-results/
+/.agents/
+/.gemini/
+/.impeccable/
+/.codex/
+/unslop/
+/src/convex/_generated/
+SVEXFORM.md

@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <title>svexvalid Transparent Brand Mark</title>
+  <defs>
+    <linearGradient id="svxm-shield" x1="92" y1="56" x2="420" y2="460" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="50%" stop-color="#006FEE" />
+      <stop offset="100%" stop-color="#17C964" />
+    </linearGradient>
+    <linearGradient id="svxm-left" x1="146" y1="204" x2="250" y2="352" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#006FEE" />
+    </linearGradient>
+    <linearGradient id="svxm-right" x1="226" y1="354" x2="386" y2="160" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#006FEE" />
+      <stop offset="50%" stop-color="#06B6D4" />
+      <stop offset="100%" stop-color="#17C964" />
+    </linearGradient>
+  </defs>
+  <path
+    d="M256 48 L424 112 V248 C424 354 352 426 256 464 C160 426 88 354 88 248 V112 L256 48 Z"
+    fill="#090F1E"
+    fill-opacity="0.92"
+    stroke="url(#svxm-shield)"
+    stroke-width="22"
+    stroke-linejoin="round"
+  />
+  <path d="M162 232 L218 232 L254 294 L228 338 L162 232 Z" fill="url(#svxm-left)" />
+  <path
+    d="M228 338 L354 170 L384 198 L256 368 C248 378 232 378 224 368 L206 344 L228 338 Z"
+    fill="url(#svxm-right)"
+  />
+  <circle cx="242" cy="332" r="12" fill="#F8FAFC" />
+</svg>
