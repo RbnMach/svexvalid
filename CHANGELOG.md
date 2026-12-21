@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.2.0
+
+### Añadido
+
+- **Soporte nativo `async` para endpoints SvelteKit (`+server.ts`) y APIs externas (`svexValid(schema, async (data, ctx) => ..., options?)`):**
+  - Nuevo 2.º argumento opcional de tipo función asíncrona en `svexValid(...)` (también compatible con `onSuccess` devolviendo `Promise<void>` en modo cliente sin Convex).
+  - `f.pending` permanece en `true` durante toda la operación asíncrona, previene envíos concurrentes y **no** ejecuta `resetOnSuccess` si el handler falla, lanza excepción o aplica errores de validación.
+  - Detección automática de respuestas `{ __svex: 'validation', issues }`, `{ ok: false, issues }` (salida directa de `svexSafeValid`) y mensajes `{ __svex: 'message', ... }` (`svexMsg`).
+  - `SvexSubmitContext` ahora expone `ctx.setIssues(issues, options?)`, `ctx.setError(field, message)`, `ctx.clearErrors(field?)` y `ctx.fail(...)` (misma ergonomía polimórfica que `svexFail` en servidor).
+- **Mapeo por lote `f.setIssues(issues, options?)`:**
+  - Permite aplicar directamente el arreglo `issues` de `svexSafeValid(schema, body)` desde cualquier endpoint `+server.ts`, saneando rutas prohibidas, capando a `200` issues, sincronizando `serverErrorFields` y respetando `autoFocusOnError` (`{ focus?: boolean }`).
+- **Subidas públicas/anónimas con argumentos de autorización (`uploadArgs` y `registerUploadArgs`):**
+  - `SvexUploadMutationRef` ahora acepta mutations de Convex parametrizadas que retornen `string` (no solo `args: {}`).
+  - Nuevas opciones `uploadArgs` y `registerUploadArgs` (objeto o getter reactivo `() => ({ ... })`) en `svexValid`, `svexUpload` y `configureSvexValid`, permitiendo autorizar subidas con tokens opacos (`{ registrationId, accessToken }`) sin adaptadores XHR manuales.
+- **Actualizaciones parciales seguras con `keepExistingMode: 'preserve-when-omitted'`:**
+  - Nueva opción en `svexValid(ctx, schema, args, options)` (`'replace' | 'preserve-when-omitted'`, `'replace'` por defecto para 100 % retrocompatibilidad). Con `'preserve-when-omitted'`, las mutaciones `patch` que omiten un campo `v.optional(v.file())` conservan intactos los archivos existentes en `_storage` al hacer `commit()`, eliminando únicamente cuando se reemplaza o se vacía explícitamente (`[]` / `null`).
+- **Validador `svexPurgeOrphansReturn` en `svexvalid/convex`:**
+  - Exportado desde `'svexvalid/convex'` para declarar `returns: svexPurgeOrphansReturn` (`v.object({ purgedCount: v.number(), storageIds: v.array(v.string()) })`) directamente en `internalMutation` de limpieza sin inspeccionar archivos `.d.ts`.
+
+### Corregido
+
+- **`SvexMessageType` estricto por defecto (TypeScript 6):**
+  - Eliminado el ensanchamiento `| (string & {})` del tipo por defecto de `SvexMessageType`, ahora estrictamente `'success' | 'info' | 'warning' | 'error'` para que el narrowing en `onMessage` funcione sin casts adicionales.
+- **`SvexRegister` (Module Augmentation) unificado entre `'svexvalid'` y `'svexvalid/convex'`:**
+  - Declarado directamente en ambos entrypoints para que tanto `declare module 'svexvalid'` como `declare module 'svexvalid/convex'` extiendan `messageType` y `messageMeta` sin conflictos de re-exportación ni dependencias de Svelte/DOM en `svexvalid/convex`.
+
+### Documentación
+
+- Actualizadas `LLMS.md`, `README.md` y `README.es.md` con:
+  - Retorno de `svexPurgeOrphanUploads` y uso de `svexPurgeOrphansReturn`.
+  - Formas discriminadas exactas de `SvexFormError` (`err.type === 'validation' | 'server'`), `SvexClientMessage` y patrón completo de formularios multipaso (`f.validate([...fields])`).
+  - Integración con SvelteKit `+server.ts` (`svexSafeValid`), `async` handlers, `f.setIssues(...)`, `keepExistingMode`, inputs flotantes sin `bind:value` (`data-filled`) y imports de entorno para SvelteKit 3 (`$app/env/public`), SvelteKit 2 (`$env/static/public`) y Vite (`import.meta.env.VITE_*`).
+  - Receta segura de subidas anónimas autorizadas con token opaco (`uploadArgs` / `registerUploadArgs`) y guía de `SvexRegister`.
+
 ## 0.1.0
 
 ### Añadido

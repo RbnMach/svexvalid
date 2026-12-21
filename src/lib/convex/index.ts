@@ -9,7 +9,8 @@ export {
 	svexReturn,
 	svexMessageReturn,
 	svexSimpleMessageReturn,
-	svexValidationReturn
+	svexValidationReturn,
+	svexPurgeOrphansReturn
 } from './validators.js';
 export { svexFail, svexFailForm, svexFailIssues } from './fail.js';
 export { svexMsg, type SvexMsgOptions } from './message.js';
@@ -34,12 +35,28 @@ export {
 	type SvexPurgeOrphansOptions,
 	type SvexFileResponseHeadersOptions
 } from './uploads.js';
+/**
+ * Extensible vía TypeScript Module Augmentation (igual que `App.PageData` en SvelteKit).
+ * Las propiedades declaradas aquí se heredan automáticamente en el entrypoint cliente `'svexvalid'`.
+ *
+ * @example
+ * ```ts
+ * declare module 'svexvalid/convex' {
+ *   interface SvexRegister {
+ *     messageType: 'success' | 'info' | 'warning' | 'error';
+ *     messageMeta: { description?: string; duration?: number };
+ *   }
+ * }
+ * ```
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface SvexRegister {}
+
 export {
 	isSvexValidationError,
 	isSvexMessage,
 	type SvexIssue,
 	type SvexValidationPayload,
-	type SvexRegister,
 	type SvexMessageType,
 	type SvexMessageMeta,
 	type SvexMessagePayload,

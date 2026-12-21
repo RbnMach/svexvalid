@@ -55,6 +55,7 @@ npm install svexvalid zod
 | `svexRegisterUpload` / `svexRegisterUploadArgs` | Registra un archivo recién subido en `svex_upload_guard`, asociándolo al usuario actual y verificando su tipo real.                                                                                                |
 | `svexDeleteFiles(ctx, ids)`                     | Elimina 1 o varios archivos de `_storage` **y** borra también su registro en `svex_upload_guard`.                                                                                                                  |
 | `svexPurgeOrphanUploads(ctx, opts?)`            | Para usar en un cron: limpia archivos abandonados antes de enviar el formulario, sin tocar nunca archivos ajenos a `svexvalid`.                                                                                    |
+| `svexPurgeOrphansReturn`                        | Validador `returns:` de Convex para `svexPurgeOrphanUploads` (`{ purgedCount: number, storageIds: string[] }`).                                                                                                    |
 | `svexFileResponseHeaders(...)`                  | Genera cabeceras HTTP seguras al servir/descargar archivos desde un `httpAction`.                                                                                                                                  |
 | `createSvex(defaults)`                          | Crea tu propia instancia preconfigurada de servidor para no repetir opciones en cada mutation.                                                                                                                     |
 | `svexSafeValid(schema, input)`                  | Igual que `svexValid(schema, input)`, pero devuelve `{ ok, data }` o `{ ok: false, issues }` sin lanzar excepción.                                                                                                 |
@@ -163,29 +164,38 @@ export const crear = mutation({
 
 ---
 
-## Nivel 2 — Sin `<form>` o validación 100 % en cliente (sin Convex)
+## Nivel 2 — Sin `<form>`, solo cliente o endpoints SvelteKit `+server.ts`
 
-Si no quieres usar `<form>` (por ejemplo, controles sueltos en un modal o un formulario que no usa Convex):
+Si no quieres usar `<form>` (controles sueltos en un modal, flujo 100 % local o envío hacia un endpoint SvelteKit `POST /api/...` validado con `svexSafeValid`):
 
 ```html
 <script lang="ts">
 	import { svexValid } from 'svexvalid';
 	import { contactoSchema } from '$lib/validators/contacto';
 
-	// Sin mutation de Convex: valida localmente y ejecuta onSuccess con los datos limpios
-	const f = svexValid(contactoSchema, {
-		validateOn: 'auto',
-		onSuccess: (datos, { reset }) => {
-			console.log('Formulario válido:', datos);
-			reset();
+	// Handler async como 2.º argumento: mantiene f.pending === true, mapea { issues } de svexSafeValid y evita reset si falla
+	const f = svexValid(contactoSchema, async (datos, ctx) => {
+		const res = await fetch('/api/contacto', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(datos)
+		});
+		const json = await res.json();
+		if (!res.ok) {
+			if (Array.isArray(json?.issues)) {
+				ctx.setIssues(json.issues); // o simplemente `return json;`
+				return;
+			}
+			ctx.fail(json?.message ?? 'No se pudo enviar el formulario');
 		}
+		return json;
 	});
 </script>
 
 <div>
 	<input {...f.field('email')} type="email" />
 	{#if f.errors.email}<p>{f.errors.email}</p>{/if}
-	<button type="button" onclick={() => f.submit()}>Enviar</button>
+	<button type="button" disabled={f.pending} onclick={() => f.submit()}>Enviar</button>
 </div>
 ```
 
@@ -233,6 +243,7 @@ import { ConvexError, v } from 'convex/values';
 import { internalMutation, mutation } from './_generated/server';
 import {
 	svexPurgeOrphanUploads,
+	svexPurgeOrphansReturn,
 	svexRegisterUpload,
 	svexRegisterUploadArgs
 } from 'svexvalid/convex';
@@ -283,9 +294,12 @@ export const registrarSubidaPublica = mutation({
 // 🧹 Cron opcional: borra archivos que el usuario subió pero nunca llegó a enviar en el formulario
 export const purgarHuerfanos = internalMutation({
 	args: { olderThanMs: v.optional(v.number()), batchSize: v.optional(v.number()) },
+	returns: svexPurgeOrphansReturn,
 	handler: async (ctx, args) => await svexPurgeOrphanUploads(ctx, args)
 });
 ```
+
+> **Subidas públicas autorizadas con token opaco (`uploadArgs` / `registerUploadArgs`):** si un flujo sin sesión verifica un token temporal, pasa `uploadArgs: () => ({ id, token })` y `registerUploadArgs: () => ({ id, token })` en cliente y propaga `...svexRegisterUploadArgs` en el `args:` de tu mutation `registerUpload`.
 
 ### Paso 3 — Configura valores globales una sola vez (`src/routes/+layout.svelte`)
 
@@ -293,11 +307,14 @@ export const purgarHuerfanos = internalMutation({
 <script lang="ts">
 	import { setupConvex } from 'convex-svelte';
 	import { configureSvexValid } from 'svexvalid';
+	// SvelteKit 3: import { PUBLIC_CONVEX_URL } from '$app/env/public';
+	// SvelteKit 2: import { PUBLIC_CONVEX_URL } from '$env/static/public';
+	import { PUBLIC_CONVEX_URL } from '$app/env/public';
 	import { api } from '../convex/_generated/api.js';
 
 	let { children } = $props();
 
-	setupConvex(import.meta.env.PUBLIC_CONVEX_URL);
+	setupConvex(PUBLIC_CONVEX_URL);
 
 	configureSvexValid({
 		// Mutation por defecto para pedir la URL temporal de subida a Convex
@@ -617,8 +634,21 @@ export const editar = mutation({
 ```
 
 > **En cliente con tiempo real:** pasa `initial: () => prodQuery.data` y `extra: () => ({ id })`. Si otro usuario edita el mismo registro mientras estás escribiendo, `svexvalid` **no sobrescribe tu borrador** y activa `f.hasServerUpdate` junto con `f.syncServerData()`.
+> **Actualizaciones parciales con archivo opcional:** usa `keepExistingMode: 'preserve-when-omitted'` para que editar solo otros campos sin reenviar el archivo conserve `keepExisting` intacto.
 
-### 2. Formularios dentro de una lista (`{#each}`) con `.for(key)` y botones con `svexMutation`
+### 2. Formularios multipaso (wizards) y `SvexFormError`
+
+Valida cada paso con `await f.validate([...camposPaso1])` e inspecciona `err.type === 'validation'` en `onError` para regresar al paso correcto si el servidor rechaza un campo previo:
+
+```ts
+onError: (err) => {
+	if (err.type === 'validation' && err.issues.some((i) => i.path === 'email')) {
+		paso = 1;
+	}
+};
+```
+
+### 3. Formularios dentro de una lista (`{#each}`) con `.for(key)` y botones con `svexMutation`
 
 Si tienes una tabla con 20 filas y quieres editar cada fila o tener un botón "Eliminar" independiente por fila (para que el estado `pending` y los errores de la fila 1 no afecten a la fila 2):
 
@@ -652,7 +682,7 @@ Si tienes una tabla con 20 filas y quieres editar cada fila o tener un botón "E
 {/each}
 ```
 
-### 3. Validación asíncrona por campo (`fieldValidators`, ej. comprobar si un usuario/slug ya existe)
+### 4. Validación asíncrona por campo (`fieldValidators`, ej. comprobar si un usuario/slug ya existe)
 
 ```ts
 const f = svexValid(perfilSchema, api.perfiles.crear, {

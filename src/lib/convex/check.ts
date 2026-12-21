@@ -7,8 +7,18 @@ import {
 	resolveSniffedMime,
 	SNIFF_HEADER_BYTES
 } from '../shared/mime.js';
-import { cloneContainerValue, getByPath, setByPath } from '../shared/path.js';
 import {
+	cloneContainerValue,
+	getByPath,
+	isForbiddenPathKey,
+	MAX_PATH_DEPTH,
+	MAX_TRAVERSAL_NODES,
+	parseDotPath,
+	setByPath,
+	type PathKey
+} from '../shared/path.js';
+import {
+	isPlainObject,
 	isPlainRecord,
 	isSvexValidationError,
 	type SvexFileMetadata,
@@ -58,6 +68,135 @@ import { svexReturn } from './validators.js';
 const DEFAULT_MAX_FILES = 100;
 const SNIFF_BYTES_LENGTH = SNIFF_HEADER_BYTES;
 const DEFAULT_MAX_SNIFF_BYTES = 8 * 1024 * 1024;
+const MAX_EMPTY_FILE_PROBES = 50;
+
+type EmptyValueCandidate = {
+	segments: PathKey[];
+	kind: 'array' | 'null';
+};
+
+function hasExplicitEmptyAtSegments(
+	current: unknown,
+	remainingSegments: ReadonlyArray<PathKey>
+): boolean {
+	if (remainingSegments.length === 0) {
+		return current === null || (Array.isArray(current) && current.length === 0);
+	}
+	const [head, ...tail] = remainingSegments;
+	if (head === '*') {
+		if (!Array.isArray(current)) return false;
+		return current.some((item) => hasExplicitEmptyAtSegments(item, tail));
+	}
+	const next = getByPath(current, [head]);
+	return next !== undefined ? hasExplicitEmptyAtSegments(next, tail) : false;
+}
+
+function collectEmptyCandidates(
+	value: unknown,
+	segments: PathKey[],
+	out: EmptyValueCandidate[],
+	depth = 0,
+	ancestors: WeakSet<object> = new WeakSet(),
+	budget: { count: number } = { count: 0 }
+): void {
+	if (
+		depth > MAX_PATH_DEPTH ||
+		budget.count >= MAX_TRAVERSAL_NODES ||
+		out.length >= MAX_EMPTY_FILE_PROBES
+	) {
+		return;
+	}
+	if (value === null) {
+		if (segments.length > 0) {
+			out.push({ segments, kind: 'null' });
+		}
+		return;
+	}
+	if (typeof value !== 'object') {
+		return;
+	}
+	if (ancestors.has(value)) {
+		return;
+	}
+	if (Array.isArray(value)) {
+		if (value.length === 0) {
+			if (segments.length > 0) {
+				out.push({ segments, kind: 'array' });
+			}
+			return;
+		}
+		budget.count++;
+		ancestors.add(value);
+		try {
+			for (let i = 0; i < value.length && budget.count < MAX_TRAVERSAL_NODES; i++) {
+				collectEmptyCandidates(value[i], [...segments, i], out, depth + 1, ancestors, budget);
+				if (out.length >= MAX_EMPTY_FILE_PROBES) break;
+			}
+		} finally {
+			ancestors.delete(value);
+		}
+		return;
+	}
+	if (!isPlainObject(value)) {
+		return;
+	}
+	budget.count++;
+	ancestors.add(value);
+	try {
+		for (const [k, v] of Object.entries(value)) {
+			if (budget.count >= MAX_TRAVERSAL_NODES || out.length >= MAX_EMPTY_FILE_PROBES) break;
+			if (isForbiddenPathKey(k)) continue;
+			collectEmptyCandidates(v, [...segments, k], out, depth + 1, ancestors, budget);
+		}
+	} finally {
+		ancestors.delete(value);
+	}
+}
+
+async function hasExplicitClearedFileField<Schema extends StandardSchemaV1>(
+	schema: Schema,
+	args: unknown,
+	explicitFilePaths?: ReadonlyArray<string>
+): Promise<boolean> {
+	if (explicitFilePaths && explicitFilePaths.length > 0) {
+		for (const rawPath of explicitFilePaths) {
+			const segments = parseDotPath(rawPath);
+			if (segments.length === 0) continue;
+			if (hasExplicitEmptyAtSegments(args, segments)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	if (!isPlainRecord(args)) {
+		return false;
+	}
+
+	const candidates: EmptyValueCandidate[] = [];
+	collectEmptyCandidates(args, [], candidates);
+	if (candidates.length === 0) {
+		return false;
+	}
+
+	for (const candidate of candidates) {
+		const probeClone = cloneContainerValue(args);
+		const probeVal = candidate.kind === 'array' ? ['__svex_probe__'] : '__svex_probe__';
+		if (!setByPath(probeClone, candidate.segments, probeVal)) {
+			continue;
+		}
+		const probeRes = await schema['~standard'].validate(probeClone);
+		const detected = await detectFileEntries(schema, probeClone, probeRes.issues, undefined, 5);
+		const targetKey = JSON.stringify(
+			candidate.kind === 'array' ? [...candidate.segments, 0] : candidate.segments
+		);
+		if (detected.some((entry) => JSON.stringify(entry.segments) === targetKey)) {
+			return true;
+		}
+	}
+
+	return false;
+}
 
 function resolvePositiveInt(value: number | undefined, fallback: number): number {
 	if (typeof value === 'number' && Number.isFinite(value) && value >= 1) {
@@ -562,12 +701,17 @@ async function runConvexFileValidation<Schema extends StandardSchemaV1>(
 				}
 			};
 		}
+		const shouldPreserveOmitted =
+			keepExisting.size > 0 &&
+			options?.keepExistingMode === 'preserve-when-omitted' &&
+			!(await hasExplicitClearedFileField(schema, args, options?.files));
+		const effectiveKeepExisting = shouldPreserveOmitted ? new Set<string>() : keepExisting;
 		// Si se editaron y quitaron TODOS los archivos previos (`keepExisting` no vacío), preparar `commit()`
-		const guard = keepExisting.size > 0 ? await resolveAutoGuard(ctx, options) : null;
+		const guard = effectiveKeepExisting.size > 0 ? await resolveAutoGuard(ctx, options) : null;
 		const lifecycle = createLifecycleHandlers({
 			ctx,
 			guard,
-			keepExisting,
+			keepExisting: effectiveKeepExisting,
 			acceptedIds: [],
 			newlyUploadedIds: [],
 			resolvedMeta: new Map(),

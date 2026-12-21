@@ -1,6 +1,6 @@
 {
 	"name": "svexvalid",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "Headless reactive client & server validation and secure Convex file uploads for Svelte 5 + SvelteKit + Standard Schema",
 	"license": "MIT",
 	"homepage": "https://github.com/RbnMach/svexvalid#readme",

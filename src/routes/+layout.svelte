@@ -92,7 +92,7 @@
 					<span
 						class="hidden rounded-full border border-(--hui-border-strong) bg-white/5 px-2 py-0.5 font-mono text-[10.5px] text-(--hui-ink-secondary) sm:inline-block"
 					>
-						v0.1.0
+						v0.2.0
 					</span>
 				</a>
 
@@ -164,7 +164,7 @@
 					<a href={resolve('/')} class="flex items-center text-(--ink-primary)">
 						<SvexLogo size={26} variant="icon" showWordmark={true} />
 					</a>
-					<span class="font-mono text-[11px] text-(--ink-muted)">v0.1.0</span>
+					<span class="font-mono text-[11px] text-(--ink-muted)">v0.2.0</span>
 				</div>
 
 				<nav aria-label="Navegación principal" class="space-y-5 px-3 py-4">

@@ -116,7 +116,7 @@ function createMutationInstance<Mutation extends FunctionReference<'mutation'>>(
 
 			try {
 				options?.onSuccess?.(typedRes);
-				getSvexValidConfig().onSuccess?.(typedRes);
+				await getSvexValidConfig().onSuccess?.(typedRes);
 			} catch {
 				// La mutation en Convex ya confirmó; no disfrazar un error de UI en onSuccess como fallo de servidor
 			}

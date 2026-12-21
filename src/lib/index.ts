@@ -6,15 +6,29 @@ export {
 	getSvexValidConfig,
 	resetSvexValidConfig
 } from './client/config.svelte.js';
+/**
+ * Extensible vía TypeScript Module Augmentation (igual que `App.PageData` en SvelteKit).
+ * Si también usas `svexMsg()` en Convex, puedes declarar `SvexRegister` en `'svexvalid/convex'`
+ * (se hereda automáticamente aquí) o en ambos entrypoints.
+ *
+ * @example
+ * ```ts
+ * declare module 'svexvalid' {
+ *   interface SvexRegister {
+ *     messageType: 'success' | 'info' | 'warning' | 'error' | 'custom';
+ *     messageMeta: { description?: string; duration?: number };
+ *   }
+ * }
+ * ```
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface SvexRegister {}
+
 export {
 	isSvexValidationError,
 	isSvexMessage,
 	type SvexIssue,
 	type SvexValidationPayload,
-	type SvexRegister,
-	type SvexMessageType,
-	type SvexMessageMeta,
-	type SvexMessagePayload,
 	type SvexFileMetadata
 } from './shared/protocol.js';
 export {
@@ -43,6 +57,9 @@ export type {
 	SvexUploadController,
 	SvexValidateMode,
 	SvexClientMessage,
+	SvexClientMessageType as SvexMessageType,
+	SvexClientMessageMeta as SvexMessageMeta,
+	SvexClientMessagePayload as SvexMessagePayload,
 	SvexFormError,
 	SvexExistingFile,
 	SvexFileItem,
@@ -50,7 +67,14 @@ export type {
 	SvexFieldValueAtPath,
 	SvexEditableInput,
 	SvexEditableValue,
+	SvexSetIssuesOptions,
+	SvexSafeValidFailure,
+	SvexFailRecord,
+	SvexFailInput,
+	SvexSubmitFailFn,
 	SvexSubmitContext,
+	SvexClientSubmitHandler,
+	SvexResolvedHandlerResult,
 	SvexErrorsProxy,
 	SvexFieldProps,
 	SvexRadioFieldProps,
@@ -58,6 +82,7 @@ export type {
 	SvexSubmitResult,
 	SvexNormalizedOutput,
 	SvexMissingMutationArgs,
+	SvexExtraValue,
 	SvexFieldValidatorContext,
 	SvexFieldValidator,
 	SvexBaseFormOptions,

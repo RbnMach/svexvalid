@@ -24,7 +24,7 @@ export function svexMsg<TData = undefined, TMeta extends Record<string, unknown>
 	options: SvexMsgOptions<TData, TMeta>
 ): SvexMessagePayload<TData, TMeta>;
 export function svexMsg(
-	typeOrTextOrOptions: SvexMessageType | SvexMsgOptions<unknown, Record<string, unknown>>,
+	typeOrTextOrOptions: string | SvexMsgOptions<unknown, Record<string, unknown>>,
 	text?: string,
 	data?: unknown
 ): SvexMessagePayload<unknown, Record<string, unknown>> {
@@ -53,7 +53,7 @@ export function svexMsg(
 
 	const payload: SvexMessagePayload<unknown, Record<string, unknown>> = {
 		__svex: 'message',
-		type: typeOrTextOrOptions,
+		type: typeOrTextOrOptions as SvexMessageType,
 		text
 	};
 	if (data !== undefined) {

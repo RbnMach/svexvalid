@@ -18,7 +18,9 @@ export type ResolvedSvexGlobalConfig = {
 	debounce: number;
 	autoFocusOnError: boolean;
 	upload?: SvexGlobalConfig['upload'];
+	uploadArgs?: SvexGlobalConfig['uploadArgs'];
 	registerUpload?: SvexGlobalConfig['registerUpload'];
+	registerUploadArgs?: SvexGlobalConfig['registerUploadArgs'];
 	sendUploadFilename?: boolean;
 	uploadConcurrency: number;
 	uploadTimeoutMs?: number;
@@ -101,6 +103,9 @@ export type ParsedServerError =
 	| { kind: 'server'; message: SvexClientMessage; data: unknown; raw: unknown };
 
 function readConvexErrorData(error: unknown): { hasData: boolean; data: unknown } {
+	if (isSvexValidationError(error)) {
+		return { hasData: true, data: error };
+	}
 	if (error instanceof ConvexError) {
 		return { hasData: true, data: error.data };
 	}

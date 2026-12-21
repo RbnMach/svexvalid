@@ -2,6 +2,7 @@ import type { StandardSchemaV1 } from '@standard-schema/spec';
 import type { FunctionArgs, FunctionReference, FunctionReturnType } from 'convex/server';
 import { untrack } from 'svelte';
 import { createAttachmentKey, type Attachment } from 'svelte/attachments';
+import { normalizeFailInput, sanitizeIssueList } from '../shared/fail.js';
 import { detectFileEntries } from '../shared/file-detect.js';
 import { isDangerousWebMime, isSafeInlineImageMime } from '../shared/mime.js';
 import {
@@ -20,6 +21,7 @@ import {
 	isPlainRecord,
 	isSvexMessage,
 	isSvexValidationError,
+	type SvexFailInput,
 	type SvexIssue
 } from '../shared/protocol.js';
 import { DEFAULT_MAX_ISSUES, extractStandardIssues } from '../shared/standard.js';
@@ -41,7 +43,8 @@ import {
 	computeProgress,
 	createZeroProgress,
 	executeUploadSource,
-	registerUploadedFile
+	registerUploadedFile,
+	resolveSafeArgsRecord
 } from './upload.svelte.js';
 import type {
 	InferFormInput,
@@ -49,6 +52,7 @@ import type {
 	SvexBaseFormOptions,
 	SvexCheckMutationCompatibility,
 	SvexClientMessage,
+	SvexClientSubmitHandler,
 	SvexConvexClient,
 	SvexEditableInput,
 	SvexErrorsProxy,
@@ -64,6 +68,8 @@ import type {
 	SvexFormOptions,
 	SvexNormalizedOutput,
 	SvexRadioFieldProps,
+	SvexResolvedHandlerResult,
+	SvexSetIssuesOptions,
 	SvexSubmitContext,
 	SvexSubmitResult,
 	SvexUploadOption,
@@ -696,11 +702,38 @@ function isServerRecordEmpty(record: Record<string, unknown>): boolean {
 	return Object.keys(record).length === 0;
 }
 
+class SvexClientFailSignal extends Error {
+	readonly issues: SvexIssue[];
+	constructor(issues: SvexIssue[]) {
+		super(issues[0]?.message ?? 'Error de validación');
+		this.name = 'SvexClientFailSignal';
+		this.issues = issues;
+	}
+}
+
+function isSafeValidFailure(value: unknown): value is { ok: false; issues: SvexIssue[] } {
+	if (!isPlainObject(value) || value.ok !== false || !Array.isArray(value.issues)) {
+		return false;
+	}
+	for (const issue of value.issues) {
+		if (!isPlainRecord(issue) || typeof issue.message !== 'string') {
+			return false;
+		}
+		if (issue.path !== undefined && typeof issue.path !== 'string') {
+			return false;
+		}
+	}
+	return true;
+}
+
 type InternalFormOptions<
 	Input extends Record<string, unknown>,
 	Output extends Record<string, unknown>,
-	Mutation extends FunctionReference<'mutation'> | undefined
-> = SvexBaseFormOptions<Input, Output, Mutation> & {
+	Mutation extends FunctionReference<'mutation'> | undefined,
+	HandlerResult = Mutation extends FunctionReference<'mutation'>
+		? Awaited<FunctionReturnType<Mutation>>
+		: Output
+> = SvexBaseFormOptions<Input, Output, Mutation, HandlerResult> & {
 	extra?: Record<string, unknown> | (() => Record<string, unknown> | undefined);
 };
 
@@ -708,14 +741,18 @@ function createFormInstance<
 	Schema extends StandardSchemaV1,
 	Input extends Record<string, unknown>,
 	Output extends Record<string, unknown>,
-	Mutation extends FunctionReference<'mutation'> | undefined
+	Mutation extends FunctionReference<'mutation'> | undefined,
+	HandlerResult = Mutation extends FunctionReference<'mutation'>
+		? Awaited<FunctionReturnType<Mutation>>
+		: Output
 >(
 	schema: Schema,
 	mutationRef: Mutation,
+	submitHandler: SvexClientSubmitHandler<Input, Output, unknown> | undefined,
 	getClient: () => SvexConvexClient,
-	options: InternalFormOptions<Input, Output, Mutation> | undefined,
+	options: InternalFormOptions<Input, Output, Mutation, HandlerResult> | undefined,
 	isScopedForInstance: boolean
-): SvexFormController<Input, Output, Mutation> {
+): SvexFormController<Input, Output, Mutation, HandlerResult> {
 	const hasReactiveInitial = typeof options?.initial === 'function';
 
 	function readInitialSnapshot(): Record<string, unknown> {
@@ -739,7 +776,7 @@ function createFormInstance<
 	let result = $state<
 		| (Mutation extends FunctionReference<'mutation'>
 				? Awaited<FunctionReturnType<Mutation>>
-				: Output)
+				: HandlerResult)
 		| undefined
 	>(undefined);
 	let serverError = $state<string | null>(null);
@@ -764,7 +801,7 @@ function createFormInstance<
 	// eslint-disable-next-line svelte/prefer-svelte-reactivity
 	const objectUrls = new Map<File, string>();
 	// eslint-disable-next-line svelte/prefer-svelte-reactivity
-	const scopedForms = new Map<string, SvexFormController<Input, Output, Mutation>>();
+	const scopedForms = new Map<string, SvexFormController<Input, Output, Mutation, HandlerResult>>();
 	const lastSyncedFileInputs = new WeakMap<HTMLInputElement, File[]>();
 
 	let activeUploadController: AbortController | null = null;
@@ -1589,6 +1626,32 @@ function createFormInstance<
 		serverErrorFields.add(path);
 	}
 
+	function applyIssues(
+		rawIssues: ReadonlyArray<SvexIssue>,
+		setOpts?: SvexSetIssuesOptions
+	): SvexIssue[] {
+		const sanitized = sanitizeIssueList(rawIssues, DEFAULT_MAX_ISSUES);
+		if (sanitized.length === 0) {
+			issues = [];
+			serverErrorFields.clear();
+			return [];
+		}
+		issues = sanitized;
+		serverErrorFields.clear();
+		for (const issue of sanitized) {
+			serverErrorFields.add(issue.path);
+		}
+		const shouldFocus = setOpts?.focus ?? getAutoFocusOnError();
+		if (shouldFocus) {
+			focusFirstInvalidControl(elementsByField, sanitized);
+		}
+		return sanitized;
+	}
+
+	function setIssues(nextIssues: ReadonlyArray<SvexIssue>, setOpts?: SvexSetIssuesOptions): void {
+		applyIssues(nextIssues, setOpts);
+	}
+
 	function clearErrors(field?: SvexFieldPaths<Input> | '$form' | (string & {})): void {
 		if (!field) {
 			issues = [];
@@ -1727,7 +1790,7 @@ function createFormInstance<
 
 	async function submit(
 		overrideValues?: Partial<SvexEditableInput<Input>>
-	): Promise<SvexSubmitResult<Output, Mutation>> {
+	): Promise<SvexSubmitResult<Output, Mutation, HandlerResult>> {
 		if (destroyed) {
 			return {
 				ok: false,
@@ -1754,7 +1817,7 @@ function createFormInstance<
 
 		const mySeq = ++submitSeq;
 		const isStale = () => mySeq !== submitSeq || destroyed;
-		const staleResult = (): SvexSubmitResult<Output, Mutation> => ({
+		const staleResult = (): SvexSubmitResult<Output, Mutation, HandlerResult> => ({
 			ok: false,
 			error: {
 				type: 'server',
@@ -1782,7 +1845,12 @@ function createFormInstance<
 		pending = true;
 
 		let actionTakenByCallback = false;
-		const makeSubmitContext = (msg: SvexClientMessage | null): SvexSubmitContext<Input> => ({
+		let validationFailureIssues: SvexIssue[] | null = null;
+		let validationFailureFocusHandled = false;
+		const makeSubmitContext = (
+			msg: SvexClientMessage | null,
+			trackValidationFailure = false
+		): SvexSubmitContext<Input> => ({
 			reset(nextValues) {
 				actionTakenByCallback = true;
 				reset(nextValues);
@@ -1795,8 +1863,59 @@ function createFormInstance<
 				actionTakenByCallback = true;
 				load(record);
 			},
+			setError(fieldPath, errMsg) {
+				setError(fieldPath, errMsg);
+				if (trackValidationFailure && issues.length > 0) {
+					validationFailureIssues = [...issues];
+					validationFailureFocusHandled = false;
+				}
+			},
+			setIssues(nextIssues, setOpts) {
+				const applied = applyIssues(nextIssues, setOpts);
+				if (trackValidationFailure) {
+					if (applied.length > 0) {
+						validationFailureIssues = applied;
+						validationFailureFocusHandled = true;
+					} else {
+						validationFailureIssues = null;
+					}
+				}
+			},
+			clearErrors(fieldPath) {
+				clearErrors(fieldPath);
+				if (trackValidationFailure && issues.length === 0) {
+					validationFailureIssues = null;
+				}
+			},
+			fail(first: SvexFailInput, second?: string): never {
+				throw new SvexClientFailSignal(normalizeFailInput(first, second, DEFAULT_MAX_ISSUES));
+			},
 			message: msg
 		});
+
+		const failWithServerValidation = (
+			rawIssues: ReadonlyArray<SvexIssue>,
+			allowFocus = true
+		): SvexSubmitResult<Output, Mutation, HandlerResult> => {
+			const sanitized = applyIssues(rawIssues, {
+				focus: allowFocus ? getAutoFocusOnError() : false
+			});
+			const finalIssues =
+				sanitized.length > 0 ? sanitized : [{ path: '$form', message: 'Error de validación' }];
+			if (sanitized.length === 0) {
+				issues = finalIssues;
+				serverErrorFields.clear();
+				serverErrorFields.add('$form');
+			}
+			const formErr: SvexFormError = {
+				type: 'validation',
+				source: 'server',
+				issues: finalIssues,
+				message: finalIssues[0]?.message ?? 'Error de validación'
+			};
+			emitError(formErr, makeSubmitContext(null));
+			return { ok: false, error: formErr };
+		};
 
 		const uploadedStorageIds: string[] = [];
 
@@ -1818,20 +1937,98 @@ function createFormInstance<
 				return { ok: false, error: formErr };
 			}
 
-			// 2. Sin mutation (validación pura en cliente sin Convex)
+			// 2. Sin mutation (validación pura en cliente o handler async hacia SvelteKit +server.ts / API externa)
 			if (!mutationRef) {
 				const output = validation.data;
-				result = output as typeof result;
-				const ctx = makeSubmitContext(null);
-				try {
-					(options?.onSuccess as ((d: Output, c: SvexSubmitContext<Input>) => void) | undefined)?.(
-						output,
-						ctx
-					);
-					getSvexValidConfig().onSuccess?.(output, ctx);
-				} catch {
-					// La validación ya tuvo éxito; evitar reportar un error de callback UI como error de servidor
+
+				if (submitHandler) {
+					let rawHandlerResult: unknown;
+					try {
+						const handlerCtx = makeSubmitContext(null, true);
+						rawHandlerResult = await submitHandler(output, handlerCtx);
+					} catch (err) {
+						if (err instanceof SvexClientFailSignal) {
+							if (isStale()) return staleResult();
+							return failWithServerValidation(err.issues);
+						}
+						throw err;
+					}
+					if (isStale()) return staleResult();
+
+					if (isSvexValidationError(rawHandlerResult)) {
+						return failWithServerValidation(rawHandlerResult.issues);
+					}
+					if (isSafeValidFailure(rawHandlerResult)) {
+						return failWithServerValidation(rawHandlerResult.issues);
+					}
+					const trackedIssues = validationFailureIssues as SvexIssue[] | null;
+					if (trackedIssues && trackedIssues.length > 0) {
+						return failWithServerValidation(trackedIssues, !validationFailureFocusHandled);
+					}
+
+					type ClientDataReturn =
+						Mutation extends FunctionReference<'mutation'>
+							? Awaited<FunctionReturnType<Mutation>>
+							: HandlerResult;
+					const typedHandlerResult = rawHandlerResult as ClientDataReturn;
+					result = typedHandlerResult;
+
+					let clientMsg: SvexClientMessage | null = null;
+					if (isSvexMessage(rawHandlerResult)) {
+						clientMsg = {
+							type: rawHandlerResult.type,
+							text: rawHandlerResult.text,
+							data: rawHandlerResult.data,
+							meta: rawHandlerResult.meta
+						};
+						emitMessage(clientMsg);
+					}
+
+					const submitCtx = makeSubmitContext(clientMsg);
+					try {
+						await (
+							options?.onSuccess as
+								| ((r: ClientDataReturn, c: SvexSubmitContext<Input>) => void | Promise<void>)
+								| undefined
+						)?.(typedHandlerResult, submitCtx);
+						await getSvexValidConfig().onSuccess?.(typedHandlerResult, submitCtx);
+					} catch {
+						// El handler de envío ya finalizó con éxito; aislar errores del callback UI posterior
+					}
+					if (isStale()) return staleResult();
+
+					if (!actionTakenByCallback && getDefaultResetOnSuccess()) {
+						resetInternal(undefined, true);
+					}
+					return {
+						ok: true,
+						data: typedHandlerResult,
+						message: clientMsg
+					};
 				}
+
+				const clientCtx = makeSubmitContext(null, true);
+				try {
+					await (
+						options?.onSuccess as
+							((d: Output, c: SvexSubmitContext<Input>) => void | Promise<void>) | undefined
+					)?.(output, clientCtx);
+					await getSvexValidConfig().onSuccess?.(output, clientCtx);
+				} catch (err) {
+					if (err instanceof SvexClientFailSignal) {
+						if (isStale()) return staleResult();
+						return failWithServerValidation(err.issues);
+					}
+					throw err;
+				}
+				if (isStale()) return staleResult();
+
+				const trackedIssues = validationFailureIssues as SvexIssue[] | null;
+				if (trackedIssues && trackedIssues.length > 0) {
+					return failWithServerValidation(trackedIssues, !validationFailureFocusHandled);
+				}
+
+				result = output as typeof result;
 				if (!actionTakenByCallback && getDefaultResetOnSuccess()) {
 					resetInternal(undefined, true);
 				}
@@ -1839,7 +2036,7 @@ function createFormInstance<
 					ok: true,
 					data: output as Mutation extends FunctionReference<'mutation'>
 						? Awaited<FunctionReturnType<Mutation>>
-						: Output,
+						: HandlerResult,
 					message: null
 				};
 			}
@@ -1943,11 +2140,13 @@ function createFormInstance<
 						}
 
 						try {
+							const uploadArgs = resolveSafeArgsRecord(options?.uploadArgs, globalCfg.uploadArgs);
 							const storageId = await executeUploadSource(source, entry.file, {
 								getClient,
 								fieldName: entry.rootField,
 								signal: uploadController.signal,
 								timeoutMs,
+								uploadArgs,
 								onProgress(p) {
 									loadedPerUpload[idx] = Math.min(entry.file.size, p.loaded);
 									refreshProgress();
@@ -1959,13 +2158,18 @@ function createFormInstance<
 							uploadedStorageIds.push(storageId);
 							const shouldSendFilename =
 								options?.sendUploadFilename ?? globalCfg.sendUploadFilename ?? false;
+							const registerUploadArgs = resolveSafeArgsRecord(
+								options?.registerUploadArgs,
+								globalCfg.registerUploadArgs
+							);
 							await registerUploadedFile(
 								options?.registerUpload,
 								globalCfg.registerUpload,
 								storageId,
 								options?.uploadPurpose,
 								getClient,
-								shouldSendFilename ? entry.file.name : undefined
+								shouldSendFilename ? entry.file.name : undefined,
+								registerUploadArgs
 							);
 							if (!uploadController.signal.aborted && !isStale() && options?.onFileUploaded) {
 								await options.onFileUploaded(storageId, entry.file, entry.rootField);
@@ -2079,29 +2283,13 @@ function createFormInstance<
 
 			// 7. Si el servidor devolvió `{ __svex: 'validation', issues }` sin throw (ej. svexCheck con archivos)
 			if (isSvexValidationError(rawMutationResult)) {
-				const cappedIssues = rawMutationResult.issues.slice(0, DEFAULT_MAX_ISSUES);
-				issues = cappedIssues;
-				serverErrorFields.clear();
-				for (const issue of cappedIssues) {
-					serverErrorFields.add(issue.path);
-				}
-				if (getAutoFocusOnError()) {
-					focusFirstInvalidControl(elementsByField, cappedIssues);
-				}
-				const formErr: SvexFormError = {
-					type: 'validation',
-					source: 'server',
-					issues: cappedIssues,
-					message: cappedIssues[0]?.message ?? 'Error de validación en el servidor'
-				};
-				emitError(formErr, makeSubmitContext(null));
-				return { ok: false, error: formErr };
+				return failWithServerValidation(rawMutationResult.issues);
 			}
 
 			type MutationReturn =
 				Mutation extends FunctionReference<'mutation'>
 					? Awaited<FunctionReturnType<Mutation>>
-					: Output;
+					: HandlerResult;
 			const typedResult = rawMutationResult as MutationReturn;
 			result = typedResult;
 
@@ -2118,11 +2306,11 @@ function createFormInstance<
 
 			const submitCtx = makeSubmitContext(clientMsg);
 			try {
-				(
+				await (
 					options?.onSuccess as
-						((r: MutationReturn, c: SvexSubmitContext<Input>) => void) | undefined
+						((r: MutationReturn, c: SvexSubmitContext<Input>) => void | Promise<void>) | undefined
 				)?.(typedResult, submitCtx);
-				getSvexValidConfig().onSuccess?.(typedResult, submitCtx);
+				await getSvexValidConfig().onSuccess?.(typedResult, submitCtx);
 			} catch {
 				// La mutation en Convex ya confirmó; evitar que un error en el callback de UI
 				// se reporte falsamente como fallo del servidor o dispare onError.
@@ -2141,23 +2329,7 @@ function createFormInstance<
 			if (isStale()) return staleResult();
 			const parsed = parseServerError(err, getSvexValidConfig());
 			if (parsed.kind === 'validation') {
-				const cappedIssues = parsed.payload.issues.slice(0, DEFAULT_MAX_ISSUES);
-				issues = cappedIssues;
-				serverErrorFields.clear();
-				for (const issue of cappedIssues) {
-					serverErrorFields.add(issue.path);
-				}
-				if (getAutoFocusOnError()) {
-					focusFirstInvalidControl(elementsByField, cappedIssues);
-				}
-				const formErr: SvexFormError = {
-					type: 'validation',
-					source: 'server',
-					issues: cappedIssues,
-					message: cappedIssues[0]?.message ?? 'Error de validación'
-				};
-				emitError(formErr, makeSubmitContext(null));
-				return { ok: false, error: formErr };
+				return failWithServerValidation(parsed.payload.issues);
 			}
 
 			serverError = parsed.message.text;
@@ -2450,6 +2622,7 @@ function createFormInstance<
 		load: { value: load, enumerable: false, configurable: true },
 		syncServerData: { value: syncServerData, enumerable: false, configurable: true },
 		setError: { value: setError, enumerable: false, configurable: true },
+		setIssues: { value: setIssues, enumerable: false, configurable: true },
 		clearErrors: { value: clearErrors, enumerable: false, configurable: true }
 	};
 
@@ -2476,18 +2649,19 @@ function createFormInstance<
 
 	function forKey(
 		key: string | number,
-		overrides?: SvexFormForOverrides<Input, Output, Mutation>
-	): SvexFormController<Input, Output, Mutation> {
+		overrides?: SvexFormForOverrides<Input, Output, Mutation, HandlerResult>
+	): SvexFormController<Input, Output, Mutation, HandlerResult> {
 		const strKey = String(key);
 		let existing = scopedForms.get(strKey);
 		if (!existing) {
-			const mergedOptions: InternalFormOptions<Input, Output, Mutation> = {
+			const mergedOptions: InternalFormOptions<Input, Output, Mutation, HandlerResult> = {
 				...(options ?? {}),
 				...(overrides ?? {})
 			};
-			existing = createFormInstance<Schema, Input, Output, Mutation>(
+			existing = createFormInstance<Schema, Input, Output, Mutation, HandlerResult>(
 				schema,
 				mutationRef,
+				submitHandler,
 				getClient,
 				mergedOptions,
 				true
@@ -2565,7 +2739,7 @@ function createFormInstance<
 	}
 
 	return {
-		form: formHandle as unknown as SvexFormElementHandle<Input, Output, Mutation>,
+		form: formHandle as unknown as SvexFormElementHandle<Input, Output, Mutation, HandlerResult>,
 		data: data as SvexEditableInput<Input>,
 		errors: errorsProxy,
 		field,
@@ -2615,6 +2789,7 @@ function createFormInstance<
 		load,
 		syncServerData,
 		setError,
+		setIssues,
 		clearErrors
 	};
 }
@@ -2622,13 +2797,29 @@ function createFormInstance<
 /**
  * Crea un controlador reactivo de validación cliente ↔ servidor en Svelte 5:
  * - Con `mutationRef` de Convex (`svexValid(schema, api.productos.crear, options?)`)
- * - Sin `mutationRef` para validación pura en cliente (`svexValid(schema, options?)`)
+ * - Con handler async para endpoints SvelteKit `+server.ts` o APIs externas (`svexValid(schema, async (data, ctx) => ..., options?)`)
+ * - Sin 2.º argumento para validación pura en cliente (`svexValid(schema, options?)`)
  * - Funciona con `<form {...p.form}>`, sin `<form>` (controles sueltos `{...p.field(...)}`), solo archivos y en listas con `.for(key)`.
  */
 export function svexValid<Schema extends StandardSchemaV1>(
 	schema: Schema,
 	options?: SvexFormOptions<InferFormInput<Schema>, InferFormOutput<Schema>, undefined>
 ): SvexFormController<InferFormInput<Schema>, InferFormOutput<Schema>, undefined>;
+export function svexValid<Schema extends StandardSchemaV1, TResult = void>(
+	schema: Schema,
+	handler: SvexClientSubmitHandler<InferFormInput<Schema>, InferFormOutput<Schema>, TResult>,
+	options?: SvexFormOptions<
+		InferFormInput<Schema>,
+		InferFormOutput<Schema>,
+		undefined,
+		SvexResolvedHandlerResult<TResult>
+	>
+): SvexFormController<
+	InferFormInput<Schema>,
+	InferFormOutput<Schema>,
+	undefined,
+	SvexResolvedHandlerResult<TResult>
+>;
 export function svexValid<
 	Schema extends StandardSchemaV1,
 	Mutation extends FunctionReference<'mutation'>
@@ -2658,24 +2849,39 @@ export function svexValid<
 ): SvexFormController<InferFormInput<Schema>, InferFormOutput<Schema>, Mutation>;
 export function svexValid<Schema extends StandardSchemaV1>(
 	schema: Schema,
-	mutationOrOptions?:
+	mutationOrHandlerOrOptions?:
 		| FunctionReference<'mutation'>
+		| SvexClientSubmitHandler<InferFormInput<Schema>, InferFormOutput<Schema>, unknown>
 		| InternalFormOptions<InferFormInput<Schema>, InferFormOutput<Schema>, undefined>,
 	maybeOptions?: InternalFormOptions<
 		InferFormInput<Schema>,
 		InferFormOutput<Schema>,
-		FunctionReference<'mutation'> | undefined
+		FunctionReference<'mutation'> | undefined,
+		unknown
 	>
 ): SvexFormController<
 	InferFormInput<Schema>,
 	InferFormOutput<Schema>,
-	FunctionReference<'mutation'> | undefined
+	FunctionReference<'mutation'> | undefined,
+	unknown
 > {
-	const hasMutation = isConvexFunctionRef(mutationOrOptions);
-	const mutationRef = hasMutation ? mutationOrOptions : undefined;
-	const resolvedOptions = hasMutation ? maybeOptions : mutationOrOptions;
+	const hasMutation = isConvexFunctionRef(mutationOrHandlerOrOptions);
+	const hasHandler = typeof mutationOrHandlerOrOptions === 'function';
+	const mutationRef = hasMutation ? mutationOrHandlerOrOptions : undefined;
+	const submitHandler = hasHandler ? mutationOrHandlerOrOptions : undefined;
+	const resolvedOptions =
+		hasMutation || hasHandler
+			? maybeOptions
+			: (mutationOrHandlerOrOptions as
+					| InternalFormOptions<
+							InferFormInput<Schema>,
+							InferFormOutput<Schema>,
+							FunctionReference<'mutation'> | undefined,
+							unknown
+					  >
+					| undefined);
 
 	const getClient = createConvexClientResolver(resolvedOptions?.client);
 
-	return createFormInstance(schema, mutationRef, getClient, resolvedOptions, false);
+	return createFormInstance(schema, mutationRef, submitHandler, getClient, resolvedOptions, false);
 }

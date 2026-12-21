@@ -8,10 +8,12 @@ import {
 	svexFail,
 	svexValid,
 	svexMsg,
+	svexPurgeOrphansReturn,
 	svexReturn,
 	type ReplaceFilesWithStorageIds,
 	type ResolveSchemaInput,
 	type SvexMessagePayload,
+	type SvexMessageType,
 	type SvexMutationCtx,
 	type SvexUploadGuardMutationCtx,
 	type SvexValidationPayload
@@ -146,6 +148,39 @@ describe('svexvalid/convex type tests', () => {
 			expectTypeOf(result).toEqualTypeOf<
 				SvexMessagePayload<{ id: string }> | SvexValidationPayload
 			>();
+		};
+		expectTypeOf(run).toBeFunction();
+	});
+
+	it('mantiene SvexMessageType estricto por defecto y tipa svexPurgeOrphansReturn + keepExistingMode', () => {
+		expectTypeOf<SvexMessageType>().toEqualTypeOf<'success' | 'info' | 'warning' | 'error'>();
+
+		// @ts-expect-error tipo de mensaje no estándar debe fallar si SvexRegister no lo agrega
+		svexMsg('custom_unknown', 'Hola');
+
+		expectTypeOf(svexPurgeOrphansReturn.type).toEqualTypeOf<{
+			purgedCount: number;
+			storageIds: string[];
+		}>();
+
+		const optSchema = v.object({
+			ref: v.string(),
+			archivo: v.optional(v.file())
+		});
+		const run = async (ctx: GenericMutationCtx<GenericDataModel>) => {
+			await svexValid(
+				ctx,
+				optSchema,
+				{ ref: 'ABC' },
+				{
+					keepExisting: 'st_1' as GenericId<'_storage'>,
+					keepExistingMode: 'preserve-when-omitted'
+				},
+				(data) => {
+					expectTypeOf(data.archivo).toEqualTypeOf<GenericId<'_storage'> | undefined>();
+					return svexMsg('OK');
+				}
+			);
 		};
 		expectTypeOf(run).toBeFunction();
 	});

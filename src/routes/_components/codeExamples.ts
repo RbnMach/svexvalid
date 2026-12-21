@@ -459,6 +459,7 @@ export const archivosBudgetServerTabs: ReadonlyArray<CodeTab> = [
 import { v } from 'convex/values';
 import {
   svexPurgeOrphanUploads,
+  svexPurgeOrphansReturn,
   svexRegisterUpload,
   svexRegisterUploadArgs
 } from 'svexvalid/convex';
@@ -482,6 +483,7 @@ export const registrarSubida = mutation({
 // Ejecutado por cron cada hora: purga SOLO 'pending' en svex_upload_guard (nunca toca archivos ajenos)
 export const purgarHuerfanos = internalMutation({
   args: { olderThanMs: v.optional(v.number()), batchSize: v.optional(v.number()) },
+  returns: svexPurgeOrphansReturn,
   handler: async (ctx, args) => await svexPurgeOrphanUploads(ctx, args)
 });`
 	},

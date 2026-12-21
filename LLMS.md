@@ -8,7 +8,7 @@
 
 1. **Dos entrypoints estrictos:**
    - **Frontend Svelte 5:** `import { svexValid, configureSvexValid, svexMutation, svexUpload, computeFileSha256 } from 'svexvalid'`
-   - **Backend Convex:** `import { svexValid, svexSafeValid, svexTables, svexRegisterUpload, svexRegisterUploadArgs, svexPurgeOrphanUploads, svexDeleteFiles, svexCleanupFiles, svexReturn, svexMessageReturn, svexValidationReturn, svexFail, svexFailForm, svexFailIssues, svexMsg, svexFileResponseHeaders, createSvex, detectMimeFromBytes, resolveSniffedMime } from 'svexvalid/convex'`
+   - **Backend Convex:** `import { svexValid, svexSafeValid, svexTables, svexRegisterUpload, svexRegisterUploadArgs, svexPurgeOrphanUploads, svexPurgeOrphansReturn, svexDeleteFiles, svexCleanupFiles, svexReturn, svexMessageReturn, svexValidationReturn, svexFail, svexFailForm, svexFailIssues, svexMsg, svexFileResponseHeaders, createSvex, detectMimeFromBytes, resolveSniffedMime } from 'svexvalid/convex'`
    - **NUNCA** importes desde `'svexvalid'` dentro de la carpeta `convex/` (el entrypoint cliente usa runas Svelte 5). `'svexvalid/convex'` tiene **0 imports de Svelte y 0 APIs del DOM**.
 2. **Un solo esquema compartido (Standard Schema v1):**
    - Define cada esquema **UNA sola vez** con **Valibot v1+** o **Zod v4+** (100 % TypeScript puro, sin imports de Svelte ni Convex) en `convex/validators/*.ts` (o `src/convex/validators/*.ts`).
@@ -51,15 +51,16 @@
 
 ## 2. Árbol de decisión rápido
 
-| Caso de uso                                             | Cliente (`svexvalid`)                                                                                                | Servidor (`svexvalid/convex`)                                                                                 |
-| :------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------ |
-| Validación local sin backend                            | `svexValid(schema)`                                                                                                  | Ninguno                                                                                                       |
-| Formulario o inputs sueltos **sin archivos**            | `svexValid(schema, api.mod.crear)`                                                                                   | `const data = await svexValid(schema, args)` + `svexFail(...)`                                                |
-| Formulario / controles / solo archivos **con archivos** | `svexValid(schema, api.mod.crear)` (+ `configureSvexValid({ upload, registerUpload })`)                              | `svexValid(ctx, schema, args, [options,] async (data) => ...)` + `svexFail(...)` + `returns: svexReturn(...)` |
-| Edición de registro existente (con o sin archivos)      | `svexValid(schema, api.mod.editar, { initial: () => doc, extra: () => ({ id: doc._id }) })`                          | `svexValid(ctx, schema, args, { keepExisting: actual.fotosIds }, async (data) => ...)`                        |
-| Edición inline en listas (`{#each}`)                    | Instancia 1 vez en `<script>` y usa `const f = form.for(item._id, { initial: () => item, extra: { id: item._id } })` | Misma mutation de edición                                                                                     |
-| Botones de acción (eliminar, toggle, archivar)          | `const del = svexMutation(api.mod.eliminar)` y `del.for(item._id).run({ id: item._id })`                             | `await svexDeleteFiles(ctx, actual.fotosIds)` + `ctx.db.delete(...)`                                          |
-| Subida manual fuera de formulario                       | `const up = svexUpload(api.svex_upload_guard.generarUrlSubida)`                                                      | `svexRegisterUpload` + `svexValid(ctx, ...)`                                                                  |
+| Caso de uso                                              | Cliente (`svexvalid`)                                                                                                | Servidor (`svexvalid/convex`)                                                                                 |
+| :------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------ |
+| Validación local sin backend                             | `svexValid(schema)`                                                                                                  | Ninguno                                                                                                       |
+| Endpoints SvelteKit `+server.ts` / API externa (`async`) | `svexValid(schema, async (data, ctx) => ...)`                                                                        | `svexSafeValid(schema, body)` en `+server.ts`                                                                 |
+| Formulario o inputs sueltos **sin archivos**             | `svexValid(schema, api.mod.crear)`                                                                                   | `const data = await svexValid(schema, args)` + `svexFail(...)`                                                |
+| Formulario / controles / solo archivos **con archivos**  | `svexValid(schema, api.mod.crear)` (+ `configureSvexValid({ upload, registerUpload })`)                              | `svexValid(ctx, schema, args, [options,] async (data) => ...)` + `svexFail(...)` + `returns: svexReturn(...)` |
+| Edición de registro existente (con o sin archivos)       | `svexValid(schema, api.mod.editar, { initial: () => doc, extra: () => ({ id: doc._id }) })`                          | `svexValid(ctx, schema, args, { keepExisting: actual.fotosIds }, async (data) => ...)`                        |
+| Edición inline en listas (`{#each}`)                     | Instancia 1 vez en `<script>` y usa `const f = form.for(item._id, { initial: () => item, extra: { id: item._id } })` | Misma mutation de edición                                                                                     |
+| Botones de acción (eliminar, toggle, archivar)           | `const del = svexMutation(api.mod.eliminar)` y `del.for(item._id).run({ id: item._id })`                             | `await svexDeleteFiles(ctx, actual.fotosIds)` + `ctx.db.delete(...)`                                          |
+| Subida manual fuera de formulario                        | `const up = svexUpload(api.svex_upload_guard.generarUrlSubida)`                                                      | `svexRegisterUpload` + `svexValid(ctx, ...)`                                                                  |
 
 ---
 
@@ -175,6 +176,7 @@ import { ConvexError, v } from 'convex/values';
 import { internalMutation, mutation } from './_generated/server';
 import {
 	svexPurgeOrphanUploads,
+	svexPurgeOrphansReturn,
 	svexRegisterUpload,
 	svexRegisterUploadArgs
 } from 'svexvalid/convex';
@@ -221,9 +223,54 @@ export const registrarSubidaPublica = mutation({
 
 export const purgarHuerfanos = internalMutation({
 	args: { olderThanMs: v.optional(v.number()), batchSize: v.optional(v.number()) },
+	returns: svexPurgeOrphansReturn, // v.object({ purgedCount: v.number(), storageIds: v.array(v.string()) })
 	handler: async (ctx, args) => await svexPurgeOrphanUploads(ctx, args)
 });
 ```
+
+> **Subidas públicas/anónimas autorizadas con token opaco (`uploadArgs` / `registerUploadArgs`):**
+> Cuando un flujo público sin sesión (`ctx.auth === null`) debe autorizar la subida contra un registro previo (ej. `registrationId + accessToken`), propaga `...svexRegisterUploadArgs`, valida el token en tiempo constante (`timingSafeEqualHex` / comparación segura) y pásalos desde el cliente con `uploadArgs` y `registerUploadArgs`:
+>
+> ```ts
+> // convex/svex_upload_guard.ts
+> export const generarUrlComprobante = mutation({
+> 	args: { registrationId: v.id('registrations'), accessToken: v.string() },
+> 	returns: v.string(),
+> 	handler: async (ctx, args) => {
+> 		await validarTokenRegistro(ctx, args.registrationId, args.accessToken);
+> 		return await ctx.storage.generateUploadUrl();
+> 	}
+> });
+>
+> export const registrarComprobante = mutation({
+> 	args: {
+> 		...svexRegisterUploadArgs,
+> 		registrationId: v.id('registrations'),
+> 		accessToken: v.string()
+> 	},
+> 	returns: v.null(),
+> 	handler: async (ctx, args) => {
+> 		await validarTokenRegistro(ctx, args.registrationId, args.accessToken);
+> 		await svexRegisterUpload(ctx, {
+> 			storageId: args.storageId,
+> 			filename: args.filename,
+> 			purpose: 'payment_receipt' // fijado siempre en servidor
+> 		});
+> 		return null;
+> 	}
+> });
+> ```
+>
+> ```ts
+> // En Svelte 5:
+> const f = svexValid(receiptSchema, api.registrations.submitManualReceipt, {
+> 	upload: api.svex_upload_guard.generarUrlComprobante,
+> 	registerUpload: api.svex_upload_guard.registrarComprobante,
+> 	uploadArgs: () => ({ registrationId, accessToken }),
+> 	registerUploadArgs: () => ({ registrationId, accessToken }),
+> 	extra: () => ({ registrationId, accessToken })
+> });
+> ```
 
 **3) `convex/crons.ts` (opcional, recomendado para archivos abandonados antes de enviar):**
 
@@ -380,6 +427,28 @@ export const eliminar = mutation({
 });
 ```
 
+> **Actualizaciones parciales (`patch`) con `v.optional(v.file())`:**
+> Por defecto (`keepExistingMode: 'replace'`), si pasas `keepExisting: actual.comprobanteId` y `args` omite el campo (`undefined`), `commit()` interpreta que el archivo fue eliminado y lo borra de `_storage`.
+> Si una mutación actualiza otros campos sin reenviar el archivo existente (p. ej. solo editar `referencia`), usa **`keepExistingMode: 'preserve-when-omitted'`**:
+>
+> ```ts
+> await svexValid(
+> 	ctx,
+> 	receiptSchema,
+> 	args,
+> 	{ keepExisting: actual.comprobanteId, keepExistingMode: 'preserve-when-omitted' },
+> 	async (data) => {
+> 		await ctx.db.patch('registros', args.id, {
+> 			referencia: data.referencia,
+> 			...(data.comprobanteId ? { comprobanteId: data.comprobanteId } : {})
+> 		});
+> 		return svexMsg('Actualizado');
+> 	}
+> );
+> ```
+>
+> _(Si el cliente envía explícitamente `[]` o `null` en el campo de archivo para vaciarlo, `commit()` sí borra los anteriores normalmente)._
+>
 > **Reutilizar defaults de servidor en todo el proyecto:** usa `createSvex`:
 >
 > ```ts
@@ -402,11 +471,15 @@ export const eliminar = mutation({
 <script lang="ts">
 	import { setupConvex } from 'convex-svelte';
 	import { configureSvexValid } from 'svexvalid';
+	// SvelteKit 3 (src/env.ts + defineEnvVars):
+	import { PUBLIC_CONVEX_URL } from '$app/env/public';
+	// SvelteKit 2: import { PUBLIC_CONVEX_URL } from '$env/static/public';
+	// Vite puro: import.meta.env.VITE_CONVEX_URL
 	import { api } from '../convex/_generated/api.js';
 
 	let { children } = $props();
 
-	setupConvex(import.meta.env.PUBLIC_CONVEX_URL);
+	setupConvex(PUBLIC_CONVEX_URL);
 
 	configureSvexValid({
 		validateOn: 'auto',
@@ -580,7 +653,9 @@ export const eliminar = mutation({
 {/each}
 ```
 
-#### E) Validación pura en cliente (sin Convex)
+#### E) Validación en cliente, endpoints SvelteKit `+server.ts` (`async`) y UI sin `bind:value`
+
+**1. Validación pura en cliente:**
 
 ```ts
 const f = svexValid(contactoSchema, {
@@ -591,6 +666,40 @@ const f = svexValid(contactoSchema, {
 	}
 });
 ```
+
+**2. Handler `async` para endpoints SvelteKit `+server.ts` o APIs externas (`f.pending` + `svexSafeValid`):**
+Cuando envías a un `+server.ts` que guarda secretos privados, pasa una función `async (data, ctx) => ...` como 2.º argumento. `f.pending` permanece en `true` hasta que termina la promesa, NO resetea si falla, y mapea automáticamente `{ ok: false, issues }` (de `svexSafeValid`) o `{ __svex: 'validation', issues }`:
+
+```ts
+// En tu +page.svelte o modal:
+const f = svexValid(
+	registroSchema,
+	async (data, ctx) => {
+		const res = await fetch('/api/registrations/qr', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(data)
+		});
+		const json = await res.json();
+		if (!res.ok) {
+			if (Array.isArray(json?.issues)) {
+				// Mapea todos los issues, actualiza serverErrorFields y enfoca el primer control inválido
+				ctx.setIssues(json.issues);
+				return; // o return json; (también se auto-detecta { ok: false, issues })
+			}
+			ctx.fail(json?.message ?? 'Error al procesar el registro');
+		}
+		return json;
+	},
+	{ resetOnSuccess: false }
+);
+
+// También puedes mapear issues manualmente fuera del handler en cualquier momento:
+// f.setIssues(json.issues, { focus: true });
+```
+
+> **Si usas `onSuccess: async (data, ctx) => ...` sin 2.º argumento:** en modo sin Convex `f.pending` también espera a la promesa, pero recuerda pasar `resetOnSuccess: false` (o usar `ctx.keep()`) si vas a permanecer en el modal o pasar al Paso 2.
+> **Inputs flotantes tipo Material-3 / HeroUI v2 sin `bind:value`:** usa `data-filled={Boolean(f.data.nombre)}` junto con `{...f.field('nombre')}` y reglas CSS `:focus` / `:not(:placeholder-shown)`.
 
 #### F) Validadores asíncronos por campo (`fieldValidators` con `AbortSignal`) e integridad SHA-256
 
@@ -613,6 +722,70 @@ const f = svexValid(perfilSchema, api.perfiles.crear, {
 // Calcula `const sha256 = await computeFileSha256(file)` y pásalo a `expectedSha256: { [storageId]: sha256 }` en el servidor.
 ```
 
+#### G) Formularios multipaso (wizards), `SvexFormError` y `SvexClientMessage`
+
+Formas exactas de error y mensaje emitidas en `onError`, `onMessage` y `submit()`:
+
+```ts
+export type SvexFormError =
+	| { type: 'validation'; source: 'client' | 'server'; issues: SvexIssue[]; message: string }
+	| { type: 'server'; message: string; data: unknown; raw: unknown };
+
+export type SvexClientMessage = {
+	type: SvexMessageType; // por defecto: 'success' | 'info' | 'warning' | 'error'
+	text: string;
+	data?: unknown;
+	meta?: SvexMessageMeta;
+};
+```
+
+Patrón recomendado para **wizards multipaso** (validar solo el Paso 1 antes de avanzar y regresar automáticamente si un error final apunta a campos del Paso 1):
+
+```ts
+const STEP1_FIELDS = ['nombre', 'email', 'whatsapp'] as const;
+let step = $state<1 | 2>(1);
+
+const f = svexValid(
+	registroSchema,
+	async (data, ctx) => {
+		/* ... */
+	},
+	{
+		resetOnSuccess: false,
+		onError: (err) => {
+			if (
+				err.type === 'validation' &&
+				err.issues.some((i) => STEP1_FIELDS.some((p) => i.path === p || i.path.startsWith(`${p}.`)))
+			) {
+				step = 1;
+			}
+		}
+	}
+);
+
+async function irAlPaso2() {
+	const check = await f.validate([...STEP1_FIELDS]);
+	if (check.ok) step = 2;
+}
+```
+
+#### H) Extender mensajes con `SvexRegister` (Module Augmentation)
+
+Por defecto, `SvexMessageType` es la unión estricta `'success' | 'info' | 'warning' | 'error'` (compatible con narrowing estricto en TypeScript 6 sin ensanchamiento a `string`). Si tu app necesita tipos o metadatos personalizados en toasts, decláralos en `src/app.d.ts`:
+
+```ts
+// En proyectos full-stack Convex + SvelteKit (se hereda automáticamente en 'svexvalid'):
+declare module 'svexvalid/convex' {
+	interface SvexRegister {
+		messageType: 'success' | 'info' | 'warning' | 'error' | 'promo';
+		messageMeta: { description?: string; duration?: number };
+	}
+}
+
+// O solo en frontend ('svexvalid' sin Convex):
+// declare module 'svexvalid' { interface SvexRegister { ... } }
+```
+
 ---
 
 ## 4. Referencia completa de API y opciones
@@ -633,22 +806,22 @@ const f = svexValid(perfilSchema, api.perfiles.crear, {
 
 ### 4.2 Propiedades y métodos del controlador `svexValid(...)` (Cliente)
 
-| Miembro                                                         | Descripción                                                                                                                          |
-| :-------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------- |
-| `f.form`                                                        | Handle para `<form {...f.form}>` (solo expone el símbolo attachment como enumerable; sin atributos basura en el DOM).                |
-| `f.field(name)` / `f.field(name, radioValue)`                   | Props + attachment para `<input>`, `<select>`, `<textarea>` (con soporte de rutas `a.b`).                                            |
-| `f.data`                                                        | Estado `$state` editable del formulario.                                                                                             |
-| `f.errors`                                                      | Proxy reactivo: `f.errors.campo`, `f.errors.$form`, `f.errors.of('direccion.calle')`, `f.errors.all`.                                |
-| `f.pending`, `f.uploading`, `f.dirty`, `f.valid`, `f.submitted` | Estados reactivos booleanos.                                                                                                         |
-| `f.dirtyFields`, `f.touchedFields`                              | Mapas por campo.                                                                                                                     |
-| `f.hasServerUpdate`, `f.syncServerData()`                       | Detección y sincronización de cambios remotos en tiempo real sin pisar ediciones locales.                                            |
-| `f.message`, `f.result`, `f.serverError`                        | Último mensaje `svexMsg`, resultado tipado de Convex y error de servidor.                                                            |
-| `f.files(campo)`, `f.preview(campo)`                            | Lista `SvexFileItem[]` (`key`, `name`, `size`, `type`, `previewUrl`, `isNew`, `storageId`, `file`, `remove()`) y primera URL segura. |
-| `f.progress(campo?)`, `f.abortUpload()`                         | Progreso `{ percent, loaded, total, remaining }` global o por campo y cancelación XHR.                                               |
-| `f.validate(campos?)`, `f.submit(overrideValues?)`              | Validación total/parcial y envío completo (validar → subir archivos → `registerUpload` → `beforeSubmit` → mutation Convex).          |
-| `f.reset(valores?)`, `f.keep()`, `f.load(registro)`             | Gestión del estado base (`baseline`) y limpieza de timers/ObjectURLs.                                                                |
-| `f.setError(campo, msg)`, `f.clearErrors(campo?)`               | Control manual de errores.                                                                                                           |
-| `f.for(key, overrides?)`, `f.destroy()`                         | Instancias aisladas por fila en listas y limpieza manual fuera de componentes.                                                       |
+| Miembro                                                                         | Descripción                                                                                                                                 |
+| :------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------ |
+| `f.form`                                                                        | Handle para `<form {...f.form}>` (solo expone el símbolo attachment como enumerable; sin atributos basura en el DOM).                       |
+| `f.field(name)` / `f.field(name, radioValue)`                                   | Props + attachment para `<input>`, `<select>`, `<textarea>` (con soporte de rutas `a.b`).                                                   |
+| `f.data`                                                                        | Estado `$state` editable del formulario.                                                                                                    |
+| `f.errors`                                                                      | Proxy reactivo: `f.errors.campo`, `f.errors.$form`, `f.errors.of('direccion.calle')`, `f.errors.all`.                                       |
+| `f.pending`, `f.uploading`, `f.dirty`, `f.valid`, `f.submitted`                 | Estados reactivos booleanos.                                                                                                                |
+| `f.dirtyFields`, `f.touchedFields`                                              | Mapas por campo.                                                                                                                            |
+| `f.hasServerUpdate`, `f.syncServerData()`                                       | Detección y sincronización de cambios remotos en tiempo real sin pisar ediciones locales.                                                   |
+| `f.message`, `f.result`, `f.serverError`                                        | Último mensaje `svexMsg`, resultado tipado de Convex y error de servidor.                                                                   |
+| `f.files(campo)`, `f.preview(campo)`                                            | Lista `SvexFileItem[]` (`key`, `name`, `size`, `type`, `previewUrl`, `isNew`, `storageId`, `file`, `remove()`) y primera URL segura.        |
+| `f.progress(campo?)`, `f.abortUpload()`                                         | Progreso `{ percent, loaded, total, remaining }` global o por campo y cancelación XHR.                                                      |
+| `f.validate(campos?)`, `f.submit(overrideValues?)`                              | Validación total/parcial y envío completo (validar → subir archivos → `registerUpload` → `beforeSubmit` → mutation Convex o handler async). |
+| `f.reset(valores?)`, `f.keep()`, `f.load(registro)`                             | Gestión del estado base (`baseline`) y limpieza de timers/ObjectURLs.                                                                       |
+| `f.setError(campo, msg)`, `f.setIssues(issues, opts?)`, `f.clearErrors(campo?)` | Control manual de errores individuales o por lote desde `+server.ts` (`svexSafeValid`).                                                     |
+| `f.for(key, overrides?)`, `f.destroy()`                                         | Instancias aisladas por fila en listas y limpieza manual fuera de componentes.                                                              |
 
 ### 4.3 Opciones clave de `svexValid(ctx, schema, args, options)` (Servidor)
 
@@ -656,6 +829,7 @@ const f = svexValid(perfilSchema, api.perfiles.crear, {
 | :--------------------------------------------------------- | :------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `guard`                                                    | `true`        | Usa `svex_upload_guard` (resuelve `ownerId` de `ctx.auth`, verifica propiedad/integridad, reutiliza `detectedMime`, impide borrar archivos externos). Acepta `false` u objeto `{ ownerId, purpose, keepExisting, tableName, requireRegistered, allowDeleteUnregistered, maxUnregisteredAgeMs }`. |
 | `keepExisting`                                             | `undefined`   | `Id<'_storage'>` o arreglo de IDs ya guardados al editar (no se borran al fallar; los eliminados se borran en `res.commit()`).                                                                                                                                                                   |
+| `keepExistingMode`                                         | `'replace'`   | `'replace'` borra los `keepExisting` ausentes al hacer `commit()`; `'preserve-when-omitted'` conserva `keepExisting` si los campos de archivo no se enviaron ni vaciaron explícitamente (`[]` / `null`).                                                                                         |
 | `sniffMime`                                                | `true`        | Inspecciona hasta 4.096 bytes reales (magic bytes + tokenizador HTML5 WHATWG §13.2.5) y bloquea MIME spoofing / SVG / HTML / XXE / polyglots ASCII.                                                                                                                                              |
 | `maxSniffBytes`                                            | `8 MB`        | Límite por archivo para `ctx.storage.get()` (fail-closed a `application/octet-stream` para binarios verificables mayores al límite).                                                                                                                                                             |
 | `sanitizeStrings`                                          | `true`        | Sanea recursivamente `\u0000`, control chars C0/C1, BiDi overrides y normaliza NFC (bloqueando `__proto__`/ciclos/DAG DoS).                                                                                                                                                                      |

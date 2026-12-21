@@ -1,11 +1,10 @@
 import { v } from 'convex/values';
 import { internalMutation, mutation, query } from './_generated/server';
-import { svexPurgeOrphanUploads, svexRegisterUpload } from 'svexvalid/convex';
-
-const svexPurgeResultValidator = v.object({
-	purgedCount: v.number(),
-	storageIds: v.array(v.string())
-});
+import {
+	svexPurgeOrphanUploads,
+	svexPurgeOrphansReturn,
+	svexRegisterUpload
+} from 'svexvalid/convex';
 
 export const generarUrlSubida = mutation({
 	args: {},
@@ -109,7 +108,7 @@ export const purgarHuerfanos = internalMutation({
 		olderThanMs: v.optional(v.number()),
 		batchSize: v.optional(v.number())
 	},
-	returns: svexPurgeResultValidator,
+	returns: svexPurgeOrphansReturn,
 	handler: async (ctx, args) => {
 		return await svexPurgeOrphanUploads(ctx, {
 			olderThanMs: args.olderThanMs,
@@ -123,7 +122,7 @@ export const purgarHuerfanosPrueba = mutation({
 		olderThanMs: v.optional(v.number()),
 		batchSize: v.optional(v.number())
 	},
-	returns: svexPurgeResultValidator,
+	returns: svexPurgeOrphansReturn,
 	handler: async (ctx, args) => {
 		return await svexPurgeOrphanUploads(ctx, {
 			olderThanMs: args.olderThanMs ?? 0,

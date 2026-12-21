@@ -148,6 +148,7 @@ export default defineSchema({
 import { internalMutation, mutation } from './_generated/server';
 import {
   svexPurgeOrphanUploads,
+  svexPurgeOrphansReturn,
   svexRegisterUpload,
   svexRegisterUploadArgs
 } from 'svexvalid/convex';
@@ -171,12 +172,14 @@ export const registrarSubida = mutation({
 // Opcional: llámalo desde convex/crons.ts (nombre reservado de Convex)
 export const purgarHuerfanos = internalMutation({
   args: { olderThanMs: v.optional(v.number()), batchSize: v.optional(v.number()) },
+  returns: svexPurgeOrphansReturn,
   handler: async (ctx, args) => await svexPurgeOrphanUploads(ctx, args)
 });`,
 			zod: `import { v } from 'convex/values';
 import { internalMutation, mutation } from './_generated/server';
 import {
   svexPurgeOrphanUploads,
+  svexPurgeOrphansReturn,
   svexRegisterUpload,
   svexRegisterUploadArgs
 } from 'svexvalid/convex';
@@ -198,6 +201,7 @@ export const registrarSubida = mutation({
 
 export const purgarHuerfanos = internalMutation({
   args: { olderThanMs: v.optional(v.number()), batchSize: v.optional(v.number()) },
+  returns: svexPurgeOrphansReturn,
   handler: async (ctx, args) => await svexPurgeOrphanUploads(ctx, args)
 });`
 		}
@@ -293,9 +297,10 @@ export const crear = mutation({
 			valibot: `<script lang="ts">
   import { setupConvex } from 'convex-svelte';
   import { configureSvexValid } from 'svexvalid';
+  import { PUBLIC_CONVEX_URL } from '$app/env/public';
   import { api } from '../convex/_generated/api';
 
-  setupConvex(import.meta.env.PUBLIC_CONVEX_URL);
+  setupConvex(PUBLIC_CONVEX_URL);
 
   // Configuración global 1 sola vez: todos los svexValid() la heredan
   configureSvexValid({
@@ -308,9 +313,10 @@ export const crear = mutation({
 			zod: `<script lang="ts">
   import { setupConvex } from 'convex-svelte';
   import { configureSvexValid } from 'svexvalid';
+  import { PUBLIC_CONVEX_URL } from '$app/env/public';
   import { api } from '../convex/_generated/api';
 
-  setupConvex(import.meta.env.PUBLIC_CONVEX_URL);
+  setupConvex(PUBLIC_CONVEX_URL);
 
   // Idéntico con Zod v4: configura subida, registro y mensajes globales aquí
   configureSvexValid({

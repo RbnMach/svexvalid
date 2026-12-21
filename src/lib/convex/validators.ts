@@ -30,6 +30,14 @@ export const svexSimpleMessageReturn = v.object({
 });
 
 /**
+ * Validador `returns` de Convex para `svexPurgeOrphanUploads(ctx, args)`.
+ */
+export const svexPurgeOrphansReturn = v.object({
+	purgedCount: v.number(),
+	storageIds: v.array(v.string())
+});
+
+/**
  * Validador `returns` unificado para mutations que usan `svexCheck(ctx, ...)` + `svexMsg(...)`:
  * `returns: svexReturn(v.object({ id: v.id('productos') }))` o `returns: svexReturn()`.
  */

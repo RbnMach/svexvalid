@@ -18,6 +18,7 @@ import {
 	svexFileResponseHeaders,
 	svexMsg,
 	svexPurgeOrphanUploads,
+	svexPurgeOrphansReturn,
 	svexRegisterUpload,
 	svexReturn,
 	svexSafeValid,
@@ -1170,5 +1171,182 @@ describe('API simplificada (createSvex, guard integrado, res.commit/fail, solo a
 		await expect(svexValid(missingTableCtx, schema, { archivoId: asId('st_x') })).rejects.toThrow(
 			/\.\.\.svexTables.*guard: false/
 		);
+	});
+});
+
+describe('v0.2.0: svexPurgeOrphansReturn y keepExistingMode: "preserve-when-omitted"', () => {
+	const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+
+	function createPatchHarness(initialFiles: Record<string, MockFileEntry>) {
+		const rows = new Map<string, SvexUploadRecord>();
+		let seq = 0;
+		const storage = new Map<string, MockFileEntry>(Object.entries(initialFiles));
+		const deletedStorage: string[] = [];
+
+		const ctx: SvexUploadGuardMutationCtx = {
+			auth: { getUserIdentity: () => Promise.resolve({ subject: 'alice' }) },
+			db: {
+				system: {
+					get: (_table, id) => {
+						const meta = storage.get(id);
+						if (!meta) return Promise.resolve(null);
+						return Promise.resolve({
+							_id: id,
+							size: meta.size,
+							contentType: meta.contentType,
+							sha256: meta.sha256,
+							_creationTime: meta.creationTime ?? Date.now()
+						});
+					}
+				},
+				query: () => ({
+					withIndex: (_idx: string, rangeFn: (q: unknown) => unknown) => {
+						let eqStorageId: string | undefined;
+						const builder = {
+							eq(field: string, val: unknown) {
+								if (field === 'storageId') eqStorageId = String(val);
+								return builder;
+							},
+							lt() {
+								return builder;
+							}
+						};
+						rangeFn(builder);
+						return {
+							first: () => {
+								for (const row of rows.values()) {
+									if (eqStorageId !== undefined && row.storageId === eqStorageId) {
+										return Promise.resolve(row);
+									}
+								}
+								return Promise.resolve(null);
+							},
+							take: () => Promise.resolve(Array.from(rows.values()))
+						};
+					}
+				}),
+				insert: (_table: never, value: never) => {
+					const id = `row_${++seq}`;
+					rows.set(id, { _id: id, ...(value as Omit<SvexUploadRecord, '_id'>) });
+					return Promise.resolve(id);
+				},
+				patch: (_table: never, id: never, value: never) => {
+					const current = rows.get(id);
+					if (current) rows.set(id, { ...current, ...(value as Partial<SvexUploadRecord>) });
+					return Promise.resolve();
+				},
+				delete: (_table: never, id: never) => {
+					rows.delete(id);
+					return Promise.resolve();
+				}
+			},
+			storage: {
+				delete: (id) => {
+					deletedStorage.push(id);
+					storage.delete(id);
+					return Promise.resolve();
+				},
+				get: (id) => {
+					const entry = storage.get(id);
+					if (!entry) return Promise.resolve(null);
+					const bytes = entry.bytes ?? new Uint8Array([]);
+					const copy = new Uint8Array(bytes.byteLength);
+					copy.set(bytes);
+					return Promise.resolve(new Blob([copy], { type: entry.contentType ?? '' }));
+				}
+			}
+		};
+
+		return { ctx, rows, storage, deletedStorage };
+	}
+
+	it('svexPurgeOrphansReturn exporta validador compatible con svexPurgeOrphanUploads', () => {
+		expect(svexPurgeOrphansReturn).toBeDefined();
+		expect(svexPurgeOrphansReturn.kind).toBe('object');
+		expect(Object.keys(svexPurgeOrphansReturn.fields).sort()).toEqual([
+			'purgedCount',
+			'storageIds'
+		]);
+	});
+
+	it('keepExistingMode: "preserve-when-omitted" conserva archivo previo al omitir campo opcional, pero borra si se reemplaza o vacía []', async () => {
+		const receiptSchema = v.object({
+			manualReference: v.pipe(v.string(), v.trim(), v.minLength(3)),
+			tags: v.optional(v.array(v.string())),
+			receiptFileId: v.optional(v.pipe(v.file(), v.mimeType(['image/png']))),
+			galeriaIds: v.optional(v.array(v.pipe(v.file(), v.mimeType(['image/png']))))
+		});
+
+		const { ctx, storage, deletedStorage } = createPatchHarness({
+			st_receipt: { size: 300, contentType: 'image/png', bytes: PNG_BYTES },
+			st_receipt_new: { size: 320, contentType: 'image/png', bytes: PNG_BYTES },
+			st_gal_1: { size: 300, contentType: 'image/png', bytes: PNG_BYTES }
+		});
+		for (const id of ['st_receipt', 'st_receipt_new', 'st_gal_1']) {
+			await svexRegisterUpload(ctx, { storageId: asId(id) });
+		}
+
+		// 1. Actualización parcial de solo texto (y tags: [] que NO es archivo) -> conserva st_receipt
+		const textPatch = await svexValid(
+			ctx,
+			receiptSchema,
+			{ manualReference: 'NEW-REF', tags: [] },
+			{ keepExisting: asId('st_receipt'), keepExistingMode: 'preserve-when-omitted' },
+			(data) => {
+				expect(data.manualReference).toBe('NEW-REF');
+				expect(data.receiptFileId).toBeUndefined();
+				return svexMsg('Referencia actualizada');
+			}
+		);
+		expect(isSvexMessage(textPatch)).toBe(true);
+		expect(storage.has('st_receipt')).toBe(true);
+		expect(deletedStorage).toEqual([]);
+
+		// 2. Modo por defecto ('replace') sigue borrando st_receipt si se omite el campo (100% retrocompatible)
+		const defaultReplace = await svexValid(
+			ctx,
+			receiptSchema,
+			{ manualReference: 'REPLACE-DEFAULT' },
+			{ keepExisting: asId('st_receipt') },
+			() => svexMsg('Reemplazado')
+		);
+		expect(isSvexMessage(defaultReplace)).toBe(true);
+		expect(storage.has('st_receipt')).toBe(false);
+		expect(deletedStorage).toEqual(['st_receipt']);
+
+		// 3. Con 'preserve-when-omitted', enviar galeriaIds: [] (vaciado explícito) SÍ borra st_gal_1
+		const explicitClear = await svexValid(
+			ctx,
+			receiptSchema,
+			{ manualReference: 'CLEAR-GAL', galeriaIds: [] },
+			{ keepExisting: [asId('st_gal_1')], keepExistingMode: 'preserve-when-omitted' },
+			() => svexMsg('Galería vaciada')
+		);
+		expect(isSvexMessage(explicitClear)).toBe(true);
+		expect(storage.has('st_gal_1')).toBe(false);
+		expect(deletedStorage).toEqual(['st_receipt', 'st_gal_1']);
+
+		// 4. Con 'preserve-when-omitted', reemplazar por st_new borra el anterior y reclama el nuevo
+		const {
+			ctx: ctx2,
+			storage: s2,
+			deletedStorage: del2
+		} = createPatchHarness({
+			st_old: { size: 300, contentType: 'image/png', bytes: PNG_BYTES },
+			st_new: { size: 300, contentType: 'image/png', bytes: PNG_BYTES }
+		});
+		await svexRegisterUpload(ctx2, { storageId: asId('st_old') });
+		await svexRegisterUpload(ctx2, { storageId: asId('st_new') });
+		const replaced = await svexValid(
+			ctx2,
+			receiptSchema,
+			{ manualReference: 'SWAP-FILE', receiptFileId: asId('st_new') },
+			{ keepExisting: asId('st_old'), keepExistingMode: 'preserve-when-omitted' },
+			() => svexMsg('Archivo reemplazado')
+		);
+		expect(isSvexMessage(replaced)).toBe(true);
+		expect(s2.has('st_old')).toBe(false);
+		expect(s2.has('st_new')).toBe(true);
+		expect(del2).toEqual(['st_old']);
 	});
 });

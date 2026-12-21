@@ -1,15 +1,38 @@
 import { normalizeMimeType } from '../shared/mime.js';
+import { isForbiddenPathKey } from '../shared/path.js';
 import { isPlainRecord } from '../shared/protocol.js';
 import { createConvexClientResolver, getSvexValidConfig } from './config.svelte.js';
 import { isValidUploadUrl } from './dom.js';
 import type {
 	SvexConvexClient,
+	SvexExtraValue,
 	SvexRegisterUploadMutationRef,
 	SvexUploadController,
 	SvexUploadOptions,
 	SvexUploadProgress,
 	SvexUploadSource
 } from './types.js';
+
+/**
+ * Resuelve un objeto de argumentos opcional (estático o getter reactivo `() => ({ ... })`),
+ * filtrando claves peligrosas (`__proto__`, `constructor`, `prototype`) y propiedades `undefined`.
+ */
+export function resolveSafeArgsRecord(
+	localSource?: SvexExtraValue<Record<string, unknown>>,
+	globalSource?: SvexExtraValue<Record<string, unknown>>
+): Record<string, unknown> {
+	const chosen = localSource !== undefined ? localSource : globalSource;
+	const resolved = typeof chosen === 'function' ? chosen() : chosen;
+	const out: Record<string, unknown> = {};
+	if (!resolved || typeof resolved !== 'object') {
+		return out;
+	}
+	for (const [k, v] of Object.entries(resolved)) {
+		if (isForbiddenPathKey(k) || v === undefined) continue;
+		out[k] = v;
+	}
+	return out;
+}
 
 /**
  * Calcula el digest SHA-256 en hexadecimal minúscula de un `File` usando Web Crypto API,
@@ -175,13 +198,17 @@ export async function registerUploadedFile(
 	storageId: string,
 	purpose: string | undefined,
 	getClient: () => SvexConvexClient,
-	filename?: string
+	filename?: string,
+	extraRegisterArgs?: Record<string, unknown>
 ): Promise<void> {
 	if (localRef === false) return;
 	const target = localRef ?? globalRef;
 	if (!target) return;
 	const client = getClient();
-	const payload: Record<string, unknown> = { storageId };
+	const payload: Record<string, unknown> = {
+		...(extraRegisterArgs ?? {}),
+		storageId
+	};
 	if (purpose !== undefined) payload.purpose = purpose;
 	if (filename !== undefined && filename.length > 0) payload.filename = filename;
 	await client.mutation(target, payload);
@@ -199,6 +226,7 @@ export async function executeUploadSource(
 		fieldName?: string;
 		signal: AbortSignal;
 		timeoutMs?: number;
+		uploadArgs?: Record<string, unknown>;
 		onProgress: (progress: SvexUploadProgress) => void;
 	}
 ): Promise<string> {
@@ -214,9 +242,9 @@ export async function executeUploadSource(
 		return storageId;
 	}
 
-	// Flujo nativo de Convex Storage: generarUrlSubida({}) -> XHR POST con Content-Type
+	// Flujo nativo de Convex Storage: generarUrlSubida(uploadArgs) -> XHR POST con Content-Type
 	const client = params.getClient();
-	const uploadUrl = await client.mutation(source, {});
+	const uploadUrl = await client.mutation(source, params.uploadArgs ?? {});
 	return await uploadFileWithXhr(uploadUrl, file, {
 		signal: params.signal,
 		timeoutMs: params.timeoutMs,
@@ -298,11 +326,14 @@ export function svexUpload(
 
 				const file = files[idx];
 				try {
+					const cfg = getSvexValidConfig();
+					const uploadArgs = resolveSafeArgsRecord(options?.uploadArgs, cfg.uploadArgs);
 					const storageId = await executeUploadSource(source, file, {
 						getClient,
 						fieldName,
 						signal: controller.signal,
 						timeoutMs,
+						uploadArgs,
 						onProgress(p) {
 							loadedPerFile[idx] = Math.min(file.size, p.loaded);
 							updateAggregateProgress();
@@ -312,15 +343,19 @@ export function svexUpload(
 					updateAggregateProgress();
 					results[idx] = storageId;
 					uploadedIds.push(storageId);
-					const cfg = getSvexValidConfig();
 					const shouldSendFilename = options?.sendUploadFilename ?? cfg.sendUploadFilename ?? false;
+					const registerUploadArgs = resolveSafeArgsRecord(
+						options?.registerUploadArgs,
+						cfg.registerUploadArgs
+					);
 					await registerUploadedFile(
 						options?.registerUpload,
 						cfg.registerUpload,
 						storageId,
 						options?.uploadPurpose,
 						getClient,
-						shouldSendFilename ? file.name : undefined
+						shouldSendFilename ? file.name : undefined,
+						registerUploadArgs
 					);
 					if (!controller.signal.aborted && options?.onFileUploaded) {
 						await options.onFileUploaded(storageId, file, fieldName);

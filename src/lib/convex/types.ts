@@ -1,9 +1,17 @@
 import type { StandardSchemaV1 } from '@standard-schema/spec';
 import type { GenericId } from 'convex/values';
-import type { SvexFileMetadata, SvexIssue, SvexValidationPayload } from '../shared/protocol.js';
+import type {
+	SvexFailInput,
+	SvexFailRecord,
+	SvexFileMetadata,
+	SvexIssue,
+	SvexValidationPayload
+} from '../shared/protocol.js';
 import type { SvexSanitizeOptions } from '../shared/sanitize.js';
 import type { InferSvexOutput } from '../shared/standard.js';
 import type { SvexUploadGuardOptions } from './uploads.js';
+
+export type { SvexFailInput, SvexFailRecord };
 
 export type SvexStorageSystemDoc = {
 	_id: string;
@@ -49,8 +57,15 @@ export type SvexStorageIdInput =
 	GenericId<'_storage'> | ReadonlyArray<GenericId<'_storage'>> | null | undefined;
 
 export type SvexValidOptions = {
-	/** IDs que ya existían en BD al editar (si falla, solo borra los archivos NUEVOS recién subidos; en `res.commit()`, borra los quitados). */
+	/** IDs ya asociados en BD al editar (si falla, solo borra los archivos NUEVOS recién subidos; en `res.commit()`, borra los quitados). */
 	keepExisting?: SvexStorageIdInput;
+	/**
+	 * Cómo tratar `keepExisting` cuando los campos de archivo no se envían (`undefined` / omitidos) en `args`:
+	 * - `'replace'` (default): la ausencia de archivos en `args` se interpreta como «quitar los archivos previos» en `commit()`.
+	 * - `'preserve-when-omitted'`: si no se enviaron archivos nuevos/conservados ni se limpiaron explícitamente (`[]` / `null`),
+	 *   conserva intactos los `keepExisting` sin borrarlos de `_storage` (ideal para actualizaciones parciales / `patch`).
+	 */
+	keepExistingMode?: 'replace' | 'preserve-when-omitted';
 	/**
 	 * Guardia de propiedad y ciclo de vida conectado a la tabla `svex_upload_guard` (**`true` por defecto**):
 	 * - `true` (default): resuelve `ownerId` desde `ctx.auth?.getUserIdentity()?.subject`, valida propiedad,
@@ -119,11 +134,6 @@ export type SvexValidOptions = {
 	/** Mensaje personalizado cuando `verifyFileOwnership` rechaza un `storageId`. */
 	unauthorizedFileMessage?: string;
 };
-
-/** Mapa `{ campo: 'Mensaje de error' }` para enviar errores personalizados a varios campos a la vez (acepta `'$form'` y rutas con punto). */
-export type SvexFailRecord = Readonly<Record<string, string | undefined>>;
-
-export type SvexFailInput = string | SvexFailRecord | ReadonlyArray<SvexIssue>;
 
 export type SvexValidFailFn = {
 	/** Error general del formulario (`'$form'`). */

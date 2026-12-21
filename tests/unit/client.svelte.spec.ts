@@ -3,14 +3,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import { ConvexError } from 'convex/values';
 import type { FunctionReference } from 'convex/server';
+import * as v from 'valibot';
 import {
 	computeFileSha256,
 	configureSvexValid,
 	resetSvexValidConfig,
 	svexUpload,
+	svexValid,
 	type SvexConvexClient,
+	type SvexRegisterUploadMutationRef,
+	type SvexSubmitContext,
 	type SvexUploadAdapter,
-	type SvexUploadContext
+	type SvexUploadContext,
+	type SvexUploadMutationRef
 } from '../../src/lib/index.js';
 import { svexMsg } from '../../src/lib/convex/index.js';
 import FormTestHarness from './FormTestHarness.svelte';
@@ -19,6 +24,7 @@ import ForAndRealtimeHarness from './ForAndRealtimeHarness.svelte';
 import AdvancedValidationHarness from './AdvancedValidationHarness.svelte';
 import EditExistingFilesHarness from './EditExistingFilesHarness.svelte';
 import FilesOnlyHarness from './FilesOnlyHarness.svelte';
+import ClientEndpointsHarness from './ClientEndpointsHarness.svelte';
 
 const mockMutationRef = { _type: 'mutation' } as unknown as FunctionReference<'mutation'>;
 
@@ -513,5 +519,262 @@ describe('Hardening avanzado cliente (maxTotalBytes, fieldValidators con AbortSi
 				{ ref: saveRef, args: { archivoId: 'st_solo.png' } }
 			]);
 		});
+	});
+});
+
+describe('v0.2.0: handler async (+server.ts), setIssues(), ctx.fail() y uploadArgs/registerUploadArgs', () => {
+	it('mantiene pending=true durante handler async, auto-mapea { ok:false, issues } de svexSafeValid, vuelve al paso 1 y evita reset en error', async () => {
+		let resolveFetch!: (val: unknown) => void;
+		let callCount = 0;
+
+		const { component } = await render(ClientEndpointsHarness, {
+			mode: 'handler',
+			handlerFn: () => {
+				callCount++;
+				return new Promise((resolve) => {
+					resolveFetch = resolve;
+				});
+			}
+		});
+
+		const harness = component as unknown as {
+			getStep: () => number;
+			setStep: (n: 1 | 2) => void;
+		};
+
+		await userEvent.fill(page.getByTestId('ep-nombre'), 'Ana Maria');
+		await userEvent.fill(page.getByTestId('ep-whatsapp'), '70012345');
+		await userEvent.fill(page.getByTestId('ep-nota'), 'Paso 2');
+		harness.setStep(2);
+
+		// Enviar: mientras el fetch async está en curso, pending === true y el botón está disabled
+		await userEvent.click(page.getByTestId('ep-submit'));
+		await expect.element(page.getByTestId('ep-pending')).toHaveTextContent('true');
+		await expect.element(page.getByTestId('ep-submit')).toBeDisabled();
+		expect(callCount).toBe(1);
+
+		// Simular HTTP 400 de svexSafeValid -> regresa al Paso 1, enfoca whatsapp y NO resetea inputs
+		resolveFetch({
+			ok: false,
+			code: 'VALIDATION_ERROR',
+			issues: [{ path: 'whatsapp', message: 'Número WhatsApp ya registrado' }]
+		});
+
+		await expect.element(page.getByTestId('ep-pending')).toHaveTextContent('false');
+		await expect
+			.element(page.getByTestId('ep-err-whatsapp'))
+			.toHaveTextContent('Número WhatsApp ya registrado');
+		await expect.element(page.getByTestId('ep-step')).toHaveTextContent('1');
+		await expect.element(page.getByTestId('ep-last-error-type')).toHaveTextContent('validation');
+		await expect.element(page.getByTestId('ep-whatsapp')).toHaveFocus();
+		await expect.element(page.getByTestId('ep-nombre')).toHaveValue('Ana Maria');
+
+		// Corregir whatsapp y probar throw Error (429 BANK_QUEUE_BUSY) -> conserva inputs y llena serverError
+		await userEvent.fill(page.getByTestId('ep-whatsapp'), '70099999');
+		await userEvent.click(page.getByTestId('ep-submit'));
+		await expect.element(page.getByTestId('ep-pending')).toHaveTextContent('true');
+
+		resolveFetch(Promise.reject(new Error('429 BANK_QUEUE_BUSY')));
+		await expect.element(page.getByTestId('ep-pending')).toHaveTextContent('false');
+		await expect
+			.element(page.getByTestId('ep-server-error'))
+			.toHaveTextContent('429 BANK_QUEUE_BUSY');
+		await expect.element(page.getByTestId('ep-last-error-type')).toHaveTextContent('server');
+		await expect.element(page.getByTestId('ep-nombre')).toHaveValue('Ana Maria');
+
+		// Envío exitoso retornando svexMsg -> actualiza result, message y resetea por defecto
+		await userEvent.click(page.getByTestId('ep-submit'));
+		resolveFetch(svexMsg('success', 'QR generado', { qrId: 'qr_99' }));
+
+		await expect.element(page.getByTestId('ep-msg')).toHaveTextContent('success:QR generado');
+		await expect
+			.element(page.getByTestId('ep-result'))
+			.toHaveTextContent(
+				'{"__svex":"message","type":"success","text":"QR generado","data":{"qrId":"qr_99"}}'
+			);
+		await expect.element(page.getByTestId('ep-nombre')).toHaveValue('');
+	});
+
+	it('soporta ctx.fail(), onSuccess async sin 2do argumento y f.setIssues() manual con bloqueo __proto__', async () => {
+		let resolveAsyncOnSuccess!: () => void;
+
+		const { component } = await render(ClientEndpointsHarness, {
+			mode: 'onSuccess',
+			resetOnSuccess: false,
+			onSuccessFn: async (
+				data: unknown,
+				ctx: SvexSubmitContext<{ nombre: string; whatsapp: string; paso2Nota?: string }>
+			) => {
+				expect(data).toMatchObject({ nombre: 'Carlos', whatsapp: '70011223' });
+				await new Promise<void>((res) => {
+					resolveAsyncOnSuccess = res;
+				});
+				ctx.fail({ nombre: 'Reservado', $form: 'Revisa el paso 1' });
+			}
+		});
+
+		const harness = component as unknown as {
+			getController: () => { errors: { all: ReadonlyArray<{ path: string; message: string }> } };
+			applyExternalIssues: (
+				issues: Array<{ path: string; message: string }>,
+				focus?: boolean
+			) => void;
+		};
+
+		await userEvent.fill(page.getByTestId('ep-nombre'), 'Carlos');
+		await userEvent.fill(page.getByTestId('ep-whatsapp'), '70011223');
+
+		await userEvent.click(page.getByTestId('ep-submit'));
+		await expect.element(page.getByTestId('ep-pending')).toHaveTextContent('true');
+
+		resolveAsyncOnSuccess();
+		await expect.element(page.getByTestId('ep-pending')).toHaveTextContent('false');
+		await expect.element(page.getByTestId('ep-err-nombre')).toHaveTextContent('Reservado');
+		await expect.element(page.getByTestId('ep-err-form')).toHaveTextContent('Revisa el paso 1');
+
+		// f.setIssues manual: sanitiza __proto__, aplica errores reales y respeta focus: false
+		const notaEl = page.getByTestId('ep-nota').element() as HTMLInputElement;
+		notaEl.focus();
+		harness.applyExternalIssues(
+			[
+				{ path: '__proto__', message: 'polluted' },
+				{ path: 'whatsapp', message: 'Error externo desde botón' }
+			],
+			false
+		);
+		await expect
+			.element(page.getByTestId('ep-err-whatsapp'))
+			.toHaveTextContent('Error externo desde botón');
+		expect(document.activeElement).toBe(notaEl);
+		expect(harness.getController().errors.all).toEqual([
+			{ path: 'whatsapp', message: 'Error externo desde botón' }
+		]);
+
+		// Al hacer blur en whatsapp SIN editar, serverErrorFields protege el error de setIssues
+		const whatsappEl = page.getByTestId('ep-whatsapp').element() as HTMLInputElement;
+		whatsappEl.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+		await new Promise((r) => setTimeout(r, 40));
+		await expect
+			.element(page.getByTestId('ep-err-whatsapp'))
+			.toHaveTextContent('Error externo desde botón');
+	});
+
+	it('envía uploadArgs y registerUploadArgs (reactivos) a Convex en svexUpload y svexValid sin sobrescribir storageId', async () => {
+		class MockXhr {
+			upload = {
+				addEventListener: () => {}
+			};
+			private listeners = new Map<string, Array<() => void>>();
+			status = 200;
+			responseText = JSON.stringify({ storageId: 'st_token_file' });
+			timeout = 0;
+
+			addEventListener(ev: string, cb: () => void) {
+				const arr = this.listeners.get(ev) ?? [];
+				arr.push(cb);
+				this.listeners.set(ev, arr);
+			}
+			open() {}
+			setRequestHeader() {}
+			abort() {
+				for (const cb of this.listeners.get('abort') ?? []) cb();
+			}
+			send() {
+				queueMicrotask(() => {
+					for (const cb of this.listeners.get('load') ?? []) cb();
+				});
+			}
+		}
+
+		const OriginalXhr = globalThis.XMLHttpRequest;
+		globalThis.XMLHttpRequest = MockXhr as unknown as typeof XMLHttpRequest;
+
+		try {
+			const genUrlRef = { _type: 'mutation', _name: 'genUrl' } as unknown as SvexUploadMutationRef;
+			const registerRef = {
+				_type: 'mutation',
+				_name: 'register'
+			} as unknown as SvexRegisterUploadMutationRef;
+			const submitRef = {
+				_type: 'mutation',
+				_name: 'submit'
+			} as unknown as FunctionReference<'mutation'>;
+
+			const mutationCalls: Array<{ ref: unknown; args: unknown }> = [];
+			const client = createMockClient((ref, args) => {
+				mutationCalls.push({ ref, args });
+				if (ref === genUrlRef) {
+					return Promise.resolve('https://upload.convex.example/signed');
+				}
+				return Promise.resolve(null);
+			});
+
+			let currentToken = 'tok_v1';
+			const uploader = svexUpload(genUrlRef, {
+				client,
+				uploadArgs: () => ({ registrationId: 'reg_1', accessToken: currentToken }),
+				registerUpload: registerRef,
+				registerUploadArgs: () => ({
+					registrationId: 'reg_1',
+					accessToken: currentToken,
+					storageId: 'st_spoofed_should_not_override'
+				}),
+				uploadPurpose: 'payment_receipt',
+				sendUploadFilename: true
+			});
+
+			const file = new File([new Uint8Array([1, 2, 3])], 'recibo.png', { type: 'image/png' });
+			const id = await uploader.send(file);
+			expect(id).toBe('st_token_file');
+			expect(mutationCalls).toEqual([
+				{ ref: genUrlRef, args: { registrationId: 'reg_1', accessToken: 'tok_v1' } },
+				{
+					ref: registerRef,
+					args: {
+						registrationId: 'reg_1',
+						accessToken: 'tok_v1',
+						storageId: 'st_token_file',
+						purpose: 'payment_receipt',
+						filename: 'recibo.png'
+					}
+				}
+			]);
+
+			// Ahora probar también en svexValid con global config sobrescrito localmente
+			mutationCalls.length = 0;
+			currentToken = 'tok_v2';
+			configureSvexValid({
+				uploadArgs: { orgId: 'global_org' },
+				registerUploadArgs: { orgId: 'global_org' }
+			});
+
+			const schema = v.object({ comprobante: v.file() });
+			const ctrl = svexValid(schema, submitRef, {
+				client,
+				upload: genUrlRef,
+				registerUpload: registerRef,
+				uploadArgs: () => ({ registrationId: 'reg_2', accessToken: currentToken }),
+				registerUploadArgs: () => ({ registrationId: 'reg_2', accessToken: currentToken }),
+				initial: { comprobante: file }
+			});
+
+			const subRes = await ctrl.submit();
+			expect(subRes.ok).toBe(true);
+			expect(mutationCalls).toEqual([
+				{ ref: genUrlRef, args: { registrationId: 'reg_2', accessToken: 'tok_v2' } },
+				{
+					ref: registerRef,
+					args: {
+						registrationId: 'reg_2',
+						accessToken: 'tok_v2',
+						storageId: 'st_token_file'
+					}
+				},
+				{ ref: submitRef, args: { comprobante: 'st_token_file' } }
+			]);
+			ctrl.destroy();
+		} finally {
+			globalThis.XMLHttpRequest = OriginalXhr;
+		}
 	});
 });

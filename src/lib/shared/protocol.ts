@@ -1,3 +1,5 @@
+import type { SvexRegister as ConvexSvexRegister } from '../convex/index.js';
+
 export type SvexIssue = {
 	/** Nombre del campo (soporta rutas anidadas con punto, ej. `'direccion.calle'`, o `'$form'` para errores globales). */
 	path: string;
@@ -9,27 +11,18 @@ export type SvexValidationPayload = {
 	issues: SvexIssue[];
 };
 
-/**
- * Extensible vía TypeScript Module Augmentation (igual que `App.PageData` en SvelteKit).
- *
- * @example
- * ```ts
- * declare module 'svexvalid/convex' {
- *   interface SvexRegister {
- *     messageType: 'success' | 'info' | 'warning' | 'error';
- *     messageMeta: { description?: string; duration?: number };
- *   }
- * }
- * ```
- */
-// eslint-disable-next-line @typescript-eslint/no-empty-object-type
-export interface SvexRegister {}
+/** Mapa `{ campo: 'Mensaje de error' }` para enviar errores personalizados a varios campos a la vez (acepta `'$form'` y rutas con punto). */
+export type SvexFailRecord = Readonly<Record<string, string | undefined>>;
 
-export type SvexMessageType = SvexRegister extends { messageType: infer T extends string }
+export type SvexFailInput = string | SvexFailRecord | ReadonlyArray<SvexIssue>;
+
+export type SvexDefaultMessageType = 'success' | 'info' | 'warning' | 'error';
+
+export type SvexMessageType = ConvexSvexRegister extends { messageType: infer T extends string }
 	? T
-	: 'success' | 'info' | 'warning' | 'error' | (string & {});
+	: SvexDefaultMessageType;
 
-export type SvexMessageMeta = SvexRegister extends {
+export type SvexMessageMeta = ConvexSvexRegister extends {
 	messageMeta: infer M extends Record<string, unknown>;
 }
 	? M
@@ -37,10 +30,11 @@ export type SvexMessageMeta = SvexRegister extends {
 
 export type SvexMessagePayload<
 	TData = undefined,
-	TMeta extends Record<string, unknown> = SvexMessageMeta
+	TMeta extends Record<string, unknown> = SvexMessageMeta,
+	TType extends string = SvexMessageType
 > = {
 	__svex: 'message';
-	type: SvexMessageType;
+	type: TType;
 	text: string;
 	data?: TData;
 	/** Metadatos libres para cualquier librería de toasts (`description`, `duration`, `title`, `icon`, etc.). */

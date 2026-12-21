@@ -21,7 +21,7 @@
 	>
 		<div class="flex items-center gap-2.5 text-(--hui-ink)">
 			<SvexLogo size={22} variant="icon" showWordmark={true} />
-			<span class="font-mono text-[11px] text-(--hui-ink-muted)">v0.1.0 · MIT</span>
+			<span class="font-mono text-[11px] text-(--hui-ink-muted)">v0.2.0 · MIT</span>
 		</div>
 
 		<div class="flex flex-wrap items-center gap-4 font-mono text-[11px]">
