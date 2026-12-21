@@ -43,10 +43,14 @@ jobs:
         run: |
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release edit "$TAG_NAME" \
+              --draft=false \
+              --latest \
+              --tag "$TAG_NAME" \
               --title "$TAG_NAME" \
               --notes-file /tmp/release-notes.md
           else
             gh release create "$TAG_NAME" \
+              --latest \
               --title "$TAG_NAME" \
               --notes-file /tmp/release-notes.md \
               --verify-tag
